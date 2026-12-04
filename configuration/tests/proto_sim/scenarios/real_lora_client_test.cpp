@@ -1110,6 +1110,48 @@ TEST(RealLoraClient, UndecodableBytesAreDroppedWithoutAnyEffect) {
     EXPECT_EQ(h.radio.transcript().size(), tx_before);
 }
 
+// Group addressing (docs/subnet-groupcast-concept.md): AUTH = GROUP is a
+// hub-to-node authentication. The hub's uplink parser must refuse it, or a
+// GROUP-flagged uplink would be read as a plaintext application frame.
+TEST(RealLoraClient, AnUplinkCarryingAuthGroupIsRefusedLikeFleet) {
+    using namespace real_helpers;
+    RealHubHarness h{18, kMacRol2};
+    h.rol.registered_ = true;           // no session: plaintext application uplinks are the bootstrap
+    RecordingNode a;
+    h.rol.register_lora_node(&a);
+    // Every frame gets its own FCNT: a repeated plaintext FCNT is dropped as a replay,
+    // which would hide whether the AUTH value was the reason.
+    auto position_frame = [](uint32_t msgid) {
+        proto_sim::LoraClientResponseMessage m;
+        m.header.destAddress   = esphome::lora_tracker::kHubAddress;
+        m.header.destSubnet    = 2;
+        m.header.senderAddress = 18;
+        m.header.msgId         = msgid;
+        m.proto                = proto_sim::LoraClientResponseMessage::Proto::Position;
+        m.position.position    = 0.6f;
+        return proto_sim::serialize_resp(m);
+    };
+    auto frame = position_frame(5);
+    // Control: the frame as built (AUTH = NONE) is admitted and fanned out.
+    h.rol.set_response(frame.data(), frame.size());
+    ASSERT_EQ(a.got.size(), 1u) << "precondition: the plaintext frame is admitted";
+
+    uint32_t msgid = 6;
+    for (const macwire::Auth bad : {macwire::Auth::Group, macwire::Auth::Fleet}) {
+        auto src = position_frame(msgid++);
+        std::vector<uint8_t> f(src.begin(), src.end());
+        f[macwire::kOffFlags] = macwire::withAuth(f[macwire::kOffFlags], bad);
+        f.insert(f.end(), macwire::kTagBytes, 0xAA);      // room for the tag the AUTH value promises
+        h.rol.set_response(f.data(), f.size());
+        EXPECT_EQ(a.got.size(), 1u) << "an uplink with AUTH " << (int) bad << " reached the application";
+    }
+    // Closing control: the same stream still admits an ordinary plaintext frame, so
+    // the refusals above were about AUTH, not about a closed gate or a replay limit.
+    auto last = position_frame(msgid);
+    h.rol.set_response(last.data(), last.size());
+    EXPECT_EQ(a.got.size(), 2u) << "the gate must still admit a plain frame after the refusals";
+}
+
 TEST(RealLoraClient, AnUnauthenticatedLoginUplinkIsIgnoredAndTearsNothingDown) {
     using namespace real_helpers;
     RealHubHarness h{18, kMacRol2};

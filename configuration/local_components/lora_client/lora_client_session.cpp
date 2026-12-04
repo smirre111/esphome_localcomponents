@@ -1742,7 +1742,9 @@ namespace esphome
         return u;
       }
       const bool session_port = h.port == macwire::kPortSession;
-      if (a == macwire::Auth::Fleet || (a == macwire::Auth::KAuth) != session_port)
+      // FLEET and GROUP are hub-to-node authentications; an uplink carrying either is
+      // refused here, so it can never be read as a plaintext application frame.
+      if (a == macwire::Auth::Fleet || a == macwire::Auth::Group || (a == macwire::Auth::KAuth) != session_port)
         return nullptr;   // REGISTER is exactly K_AUTH on PORT 1
       if (!u->parse(h, data + body_off, body_len))
         return nullptr;

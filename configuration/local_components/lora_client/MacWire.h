@@ -25,7 +25,7 @@
 //
 //   offset size field
 //   0      1    VER        0x01 (never 0x0A: every v0 frame starts with 0x0A)
-//   1      1    FLAGS      STAMPED, ON_MARK, ACK_REQ, ACK, SESSION_OPENING, AUTH(2), reserved
+//   1      1    FLAGS      STAMPED, ON_MARK, ACK_REQ, ACK, SESSION_OPENING, AUTH(3: bits 5-7)
 //   2      1    DST        0xFF broadcast, 0x00 unprovisioned
 //   3      1    SRC        hub = 0x01
 //   4      1    SUBNET     0xFE = any subnet
@@ -79,9 +79,12 @@ static constexpr uint8_t kFlagOnMark         = 0x02;
 static constexpr uint8_t kFlagAckReq         = 0x04;
 static constexpr uint8_t kFlagAck            = 0x08;
 static constexpr uint8_t kFlagSessionOpening = 0x10;
+// AUTH is a 3-bit field (bits 5-7). Values 0-3 sit in bits 5-6 exactly as before
+// (bit 7 clear), so every pre-group frame is byte-identical; only Group sets bit 7.
+// Values above kAuthMax are unassigned (5 is reserved for a sealed group body) and
+// a frame carrying one is dropped by decode(), as a frame with bit 7 set used to be.
 static constexpr uint8_t kAuthShift          = 5;
-static constexpr uint8_t kAuthMask           = 0x60;
-static constexpr uint8_t kFlagReserved       = 0x80;   // must be 0; a frame with it set is dropped
+static constexpr uint8_t kAuthMask           = 0xE0;
 
 enum class Auth : uint8_t
 {
@@ -89,7 +92,9 @@ enum class Auth : uint8_t
     Session = 1,   // body AES-CTR under K_enc, tag under K_mac
     KAuth   = 2,   // body plaintext, tag = MIC under K_auth (LOGIN, REGISTER)
     Fleet   = 3,   // body plaintext, tag under the fleet key (GridBeacon)
+    Group   = 4,   // body plaintext, tag under a room's group key (docs/subnet-groupcast-concept.md)
 };
+static constexpr uint8_t kAuthMax = (uint8_t) Auth::Group;
 
 // PORT values (= mac::Port in MacSap.h).
 static constexpr uint8_t kPortMac0Mgmt = 0;
@@ -103,7 +108,9 @@ static constexpr uint8_t  kAnySubnet     = 0xFE;
 static constexpr uint32_t kFcntLimit     = 0x80000000u;   // FCNT must stay below (the CTR block holds 31 bits)
 static constexpr uint32_t kU24Max        = 0x00FFFFFFu;
 
-inline Auth    authOf(uint8_t flags) { return (Auth) ((flags & kAuthMask) >> kAuthShift); }
+inline uint8_t authValue(uint8_t flags) { return (uint8_t) ((flags & kAuthMask) >> kAuthShift); }
+inline bool    authAssigned(uint8_t flags) { return authValue(flags) <= kAuthMax; }
+inline Auth    authOf(uint8_t flags) { return (Auth) authValue(flags); }
 inline uint8_t withAuth(uint8_t flags, Auth a)
 {
     return (uint8_t) ((flags & ~kAuthMask) | (((uint8_t) a << kAuthShift) & kAuthMask));
@@ -132,6 +139,7 @@ struct WireHdr
     bool ack() const            { return (flags & kFlagAck) != 0; }
     bool sessionOpening() const { return (flags & kFlagSessionOpening) != 0; }
     Auth auth() const           { return authOf(flags); }
+    bool group() const          { return auth() == Auth::Group; }
 };
 
 // H = 12 + 6*STAMPED + 4*SESSION_OPENING + 4*ACK.
@@ -163,7 +171,7 @@ inline uint32_t getU32(const uint8_t *p)
 
 // ---- decode: shape checks only -----------------------------------------------------
 // Refuses: no buffer, shorter than the fixed header, longer than a LoRa payload,
-// VER != 0x01 (a v0 frame starts 0x0A), the reserved flag bit, PORT > 2, a
+// VER != 0x01 (a v0 frame starts 0x0A), an unassigned AUTH value (> Group), PORT > 2, a
 // header whose extensions overrun the frame, and AUTH != NONE without room for
 // the tag. On success *body_off / *body_len describe the body (ciphertext for
 // AUTH = SESSION), which may be empty.
@@ -174,7 +182,7 @@ inline bool decode(const uint8_t *buf, size_t len, WireHdr *out, size_t *body_of
     if (buf[kOffVer] != kVersion)
         return false;
     const uint8_t flags = buf[kOffFlags];
-    if (flags & kFlagReserved)
+    if (!authAssigned(flags))
         return false;
     if (buf[kOffPort] > kMaxPort)
         return false;
@@ -219,13 +227,13 @@ inline bool decode(const uint8_t *buf, size_t len, WireHdr *out, size_t *body_of
 
 // ---- encode the header (fixed part + extensions) ------------------------------------------
 // Returns the header length written, or 0 if `cap` is too small or the header is
-// not encodable: the reserved bit set, PORT > 2, or a STAMP value above 24 bits.
+// not encodable: an unassigned AUTH value, PORT > 2, or a STAMP value above 24 bits.
 inline size_t encodeHeader(const WireHdr &h, uint8_t *out, size_t cap)
 {
     const size_t hlen = headerLen(h);
     if (out == nullptr || cap < hlen)
         return 0;
-    if ((h.flags & kFlagReserved) || h.port > kMaxPort)
+    if (!authAssigned(h.flags) || h.port > kMaxPort)
         return 0;
     if (h.stamped() && (h.fire_round > kU24Max || h.fire_offset_us > kU24Max))
         return 0;
@@ -261,7 +269,8 @@ inline size_t encodeHeader(const WireHdr &h, uint8_t *out, size_t cap)
 // ---- the tag's input prefix -------------------------------------------------------------
 // "BW1" || dir (1 = hub->node, 0 = node->hub) || id u32, where id is the
 // session id for AUTH = SESSION, 0 for AUTH = K_AUTH, the fleet key id for
-// AUTH = FLEET. Followed (by the caller) by frame[0 .. L-8).
+// AUTH = FLEET, the group key id for AUTH = GROUP. Followed (by the caller) by
+// frame[0 .. L-8).
 inline size_t buildMacInputPrefix(uint8_t out[kMacInputPrefixBytes], bool downlink, uint32_t session_or_key_id)
 {
     out[0] = 'B'; out[1] = 'W'; out[2] = '1';

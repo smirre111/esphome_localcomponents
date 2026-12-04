@@ -1,0 +1,141 @@
+# Concept: room groups (subnet addressing) and authenticated-only commands
+
+Status: **v2, decisions taken; step 0 confirmed and fixed, step 1 done** (2026-12-04, section 14). Concept of 2026-11-26. Written against hub `6554c28` / node `266805e` (fw 1.1.61). Builds on `docs/mac-wire-format.md` (v1). v2 folds in the Opus review of v1 (section 12). Nothing here changes the NVS layout or `kRestoreStateVersion`.
+
+## 0. Decisions (user, 2026-11-26)
+
+| # | decision |
+|---|---|
+| D1 | Build the real protocol (not only HA fan-out). Reason: rooms of **up to 6 windows that must start moving simultaneously**; per-node unicast cannot do that. |
+| D2 | The public `"LoRaHome"` K_root (H5) is out of scope here. The design must not weaken it and must benefit automatically when per-node secrets arrive. |
+| D3 | One shared key **per room**, node-side allow-list of accepted cases. |
+| D4 | No house-wide group by default (opt-in later). |
+| D5 | Unicast cover ops stay sealed (`SESSION`). |
+| D6 | No `GROUP_SEALED` for now (the AUTH value is reserved, not implemented). |
+| D7 | Hub-wide `GroupCoordinator` (not a `DeliveryService` channel). |
+| D8 | One hub-wide monotonic `cmd_id` for all Control commands + a node ordering rule. |
+| D9 | Acks staggered inside the post-burst response window. |
+| D10 | Node reports its held `key_id` at wake; the hub re-installs the key with a counter floor. |
+| D11 | Jam-and-replay: counter floor on every unicast fallback + stamped-group-frame freshness window in Mode B + daily key rotation. |
+| D12 | Fallback after the move time or `FailKeep`; verify the "deaf while the motor runs" cause first (step 0). |
+| D13 | Feature branches off `main` in both repos; no flash/OTA/push without explicit approval per action. |
+
+## 1. Goal and the actual problem
+
+One command ("open", "close", "go to 40 %") that makes every blind of a room **start at the same moment** (rooms of up to 6 windows). The wire has the address space: `DST` (0xFF broadcast), `SUBNET` (u8, today the node's `subnet_address` from the hub YAML). The node does not filter on SUBNET today (`MacReceiver::admitAddress_` accepts `dst == own || dst == 0xFF`).
+
+The blocker is **key topology, not encryption cost**: `AUTH = SESSION` uses per-node, per-session K_enc/K_mac and a CTR block containing the node address; the spec says "there is no sealed broadcast" and the node drops a sealed frame whose `dst` is not its own before verifying (`MacReceiver::openSessionFrame_`).
+
+## 2. Do cover commands need confidentiality? (answer: no)
+
+A blind command needs authenticity, integrity and freshness. Confidentiality of "open to 0.6" is worth almost nothing: address, burst pattern, length, timing and the ack are visible even under CTR, the blind visibly moves, and the payload is a 9-byte position.
+
+Keep `AUTH = SESSION` for ScheduleConfig, ClientConfig/CoverConfig, sysop/OTA, telemetry. Group actuation uses `GROUP` (authenticated, plaintext body). Per-case AUTH policy lives in `PortMap` (section 5).
+
+## 3. Authenticating a group frame
+
+| option | verdict |
+|---|---|
+| **A. Group key**, CMAC-8 under a per-room key, same machinery and distribution pattern as the **fleet key** (`mintFleetKey`, delivered in a sealed message, authenticates the plaintext GridBeacon) | **chosen** |
+| B. MAC vector (one tag per member under its K_mac) | rejected: every burst copy is re-tagged, so cost x N per copy on a path whose H-1 tag write already peaks at 8-13 ms; depends on all members' live sessions; with 6 members 6 tags |
+| C. Asymmetric signature | rejected: 64 B tag (+56 B, about 33 ms airtime) and a signature per burst copy |
+| D. TESLA | rejected: needs tight time sync |
+
+Accepted cost of A: a physically extracted node yields its room's key, so it can forge **cover operations to that room** and nothing else. The boundary is the allow-list (section 5), enforced at frame-open time.
+
+Key selection is explicit (`SUBNET` + AUTH value + `key_id` in the MAC input prefix), not by trial verification (the IRK analogy: BLE's IRK hides a changing private address; here addresses are cleartext). Trial verification stays a drop-in if the room structure is ever to be hidden.
+
+## 4. Simultaneous start (new in v2)
+
+Delivering a frame to 6 nodes at different instants (a Mode B round places them across 1.5 s; Mode A nodes each hear a different burst copy) does not make blinds start together. The group cover body therefore carries a **common start time** and nodes hold the command until then.
+
+- Hub picks one hub-time instant `T_start` per group command: after the last member is expected to have heard it, plus the ack window.
+- **Mode B members** (grid active): the body carries `start_round` (u24 grid round, `roundDelta24` compare, same width as the stamp). The node starts at that round's boundary on its own grid estimate.
+- **Mode A members** (no grid): the node derives the burst end from `BURST_IDX/BURST_CNT` and the 88 ms stride (`burst_end = rx_end + (cnt-1-idx) x 88 ms`) and starts at `burst_end + start_delay` (a constant, e.g. 400 ms = the post-burst response window, so the ack stagger finishes before the motor starts). The hub chooses the burst's start so that burst end + delay = `T_start`.
+- Mixed rooms: the Mode A burst occupies the channel (31 of 32 slots in its round), so the hub orders it: burst first, Mode B placements in the following rounds, `T_start` after the last. Expect `T_start` up to about 3-4 s after the command in a mixed room.
+- Nodes that miss the frame are served by the unicast fallback and start late (accepted; reported per member).
+- Target accuracy to be measured on hardware (suggest <= 50 ms spread); the node's own clock is the limit.
+
+Latency cost: up to the burst length plus delay (about 2 s in Mode A) before anything moves. This is the price of simultaneity; a "fast, not simultaneous" mode (start on receipt) can be a per-group YAML option.
+
+## 5. Wire changes (additive; old nodes drop what they do not know)
+
+- **FLAGS**: AUTH widens from bits 5-6 to 5-7. Values 0-3 are unchanged on the air (unicast traffic stays byte-identical, golden vectors unchanged). New: `4 GROUP` (plaintext body, tag under K_gmac). `5 GROUP_SEALED` is reserved, not implemented (D6). Old nodes already drop a frame with bit 7 set (`macwire::decode`), but count it as "not a v1 frame"; update `unit_mac_wire_test`. The hub's uplink path must refuse AUTH 4/5.
+- **Addressing**: group frame = `DST 0xFF`, `SUBNET` = group id. A node accepts only for subnets it holds a key for.
+- **Tag**: `CMAC(K_gmac, "BW1" || dir || key_id u32 || frame[0..L-8))[0:8]`. `K_gmac` is a **random key minted by the hub** (not derived from K_root, which is public), distributed in the install message.
+- **FCNT** = the group counter of that key (hub RAM). Bit-31 rule as in the spec; at exhaustion mint a new key.
+- **Key space everywhere** (the review's blocker): every node admission stage that is keyed on the session FCNT gets a key-space dimension (`session` or `group key_id`): freshness check, window commit, `last_error_fcnt_`, AckCache entry, duplicate re-ack, and the plaintext gate (`FrameAdmission.h`), which today refuses any non-encrypted frame once a session exists. `was_encrypted` becomes `authenticated` + `auth_kind`.
+- **Ack discriminator** (blocker): `MacAck` gains `key_id`/`group_id` (0 = per-node). The hub routes an ack carrying it to the `GroupCoordinator` and never to a per-node slot's id match, so a group ack and an unrelated per-node ack with the same small number cannot be confused. `ackReqExpected(cmd, authenticated)` and `ackError_` are specified for GROUP: a group cover op has ACK_REQ, a refused group op answers nothing.
+- **Allow-list** (`PortMap`, new column "AUTH levels accepted"): `SESSION` by default; **only `DL_OPERATION` additionally accepts `GROUP`** (stop is a value inside `LoraCoverOperation`, not a case; TimeSync is excluded: it carries per-node MAC facts `inslotuplinks`/`sleepok` and the wall clock). It is checked right after `envelopeView`, next to the existing FLEET port check, **before** admission. A refused group frame has no side effects.
+- **Group frames are never timing inputs**: no phase sample, no mark hit, no anchor re-solve (a key holder must not be able to nudge room-mates' anchors).
+- **Body**: `HubAppPdu`/`LoraCoverOperation` gains `start_round` (optional) and uses the hub-wide `cmd_id`. New `HubMacPdu` case `GroupKeyInstall { group_id, key_id, K_gmac[16], fcnt_floor, rank, size }` (PORT 0, SESSION, acked). An old node answers it `ACK_ERROR` ("no case"), which doubles as a capability probe.
+- **ON_MARK** for group placements: set when the copy is placed on that member's mark (defined per placement, as for unicast).
+
+## 6. Key lifecycle
+
+1. The hub mints `K_gmac` and a non-zero `key_id` per room at boot (hardware RNG); imports it once into a PSA key slot (never per-copy import; `fleetTagV1` imports per call, which is fine for one beacon, not for 17 copies). A new `FrameSeal` binding kind for groups is needed (`retagFrameV1` refuses a copy whose `dst` is not the seal's peer today). The hub key store is a `std::map`.
+2. Install after the sealed GridSync, one acked `GroupKeyInstall` per room membership; not an onboarding-gate item.
+3. **Counter floor**: the install carries the hub's **current** group FCNT. The node initialises its window there, so re-installing the same key never reopens replay of captured frames.
+4. **Deep sleep / reboot**: the node's `net_key_` pattern is plain RAM and is lost on every sleep; a wake resumes the session without a LOGIN, so the hub does not learn the key is gone. The node reports its held group `key_id` (0 = none) in the wake beacon / check-in; the hub re-installs on mismatch (D10). Asleep members are not served by the group path.
+5. Rotation: at hub boot, on membership change, and daily at the nightly SLEEP window (D11).
+6. The node needs up to a few volatile PSA keys (one per room membership); check the mbedTLS slot limit.
+
+## 7. Delivery: `GroupCoordinator` (hub-wide, like `ModeBSupervisor`)
+
+`DeliveryService` is per node (its host is one node's session, latency and relogin); TX supersession is one key per frame. A group command therefore cannot be a channel there. The coordinator:
+- owns the room's member list, the completion set, the placement plan and the fallback;
+- fans out to member listeners for Mode B placement (their `NodeLinkTiming` belief);
+- registers supersession so a queued group frame and any member's unicast cover op supersede each other (no out-of-order execution, no two quick room commands both on air);
+- is one new class behind a small host interface, with its own policy header and host tests; `layer_lint` baseline reviewed.
+
+Member paths: Mode A = **one** 17-copy burst for all Mode A members; Mode B = the same frame placed in each member's slot; asleep or without key = no fast path (the hub ignores cover ops for a sleeping node today; the coordinator reports them "not reached" and does not queue).
+
+**Acks (D9).** Nodes reply after the burst end (the node already defers every reply to burst end + 40 ms), at `burst_end + 40 ms + rank x 45 ms`; the ack frame (about 36 ms on air) fits about 7 ranks in the 400 ms response window. Placed single copies reply as today. A burst has no early abort on the hub (all copies go out), so the coordinator does not end bursts early. The hub's RX during and after the burst is a send-task/core boundary: reuse the existing listen-window mechanism.
+
+**cmd_id (D8).** One hub-wide monotonic counter for all Control commands (the supersession table already compares with `>=`). New node rule: a cover op with `cmd_id` below the last executed cover `cmd_id` (within one hub boot) is acked and **not** executed. This is a node behaviour change and gets its own test.
+
+**Fallback (D12).** Members not acked after the ladder get a unicast cover op with the same `cmd_id` (a node that already executed re-acks without moving). The fallback starts only after the expected move time or uses `FailKeep`, because a node that executed but lost its ack may be deaf while its motor runs and `FailRelogin` would tear its session down. Every fallback op carries a group-window floor (D11).
+
+## 8. Replay and freshness (D11)
+
+- Group counter + window per key, floor in every install and fallback; (key, counter) never reused because a new key restarts the counter and the key is RAM-only.
+- Jam-and-replay is **worse** than for unicast (an unacked unicast ends in a relogin that kills captured frames; a jammed group member keeps its window until the key rotates). Mitigations: the floor above; in Mode B, accept a group frame only if its authenticated `start_round`/stamp is within a few rounds of the node's grid; daily rotation.
+- Group counter and session counter are **different key spaces** end to end (section 5), including the AckCache and the hub's ack matching.
+
+## 9. Application layer
+
+- Hub YAML: nodes with the same `subnet_address` form a room (up to 6 members); `loracover` platform `group_cover`: one HA cover per room, position = average of members (HA has no "mixed" state), commands go to the coordinator. Per-blind entities stay the source of truth for individual state. Schedules stay per node.
+- Report per member: reached / acked / fell back / late (coordinator diagnostics, same style as `SessionDiag`).
+
+## 10. Optional follow-ups
+
+`SESSION_MAC` for unicast; several rooms per node; house-wide group (opt-in); broadcast TimeSync as its own design (epoch only, MAC facts skipped); `GROUP_SEALED`.
+
+## 11. Plan (each step green in both host suites; feature branch in both repos)
+
+0. **Verify the "node deaf while the motor runs" cause** (open item F2 in `docs/reviews/review-rollout3-anomaly-2026-11-02.md`: Mode B windows closed empty with light sleep off, 2 % node clock drift lead). Decides the fallback timing and whether `start_round` accuracy is achievable during other nodes' moves. **Result (2026-11-26, from code and `logs/20261102_160319_review_rollout3b/node.log`; hypothesis, not yet confirmed by a direct phase measurement):** the node is probably not deaf, its **window clock drifts while the motor runs**. `MotorCtrl::onOperationBoundary` holds `ESP_PM_NO_LIGHT_SLEEP` for the whole move (16:12:36 to 16:14:04, 87 s). `NodeClock` re-anchors node time to the 32 kHz crystal only in the light-sleep exit hook, so during a move node time is plain `esp_timer` plus a frozen offset. At the first sleep exit after the move the offset jumped by -65 ms (16:14:32, "+1741 ppm last 59 s"); the same happened on the next move (-147 ms over ~59 s, "+2500 ppm", 16:30:39). That is `esp_timer` running 0.07-0.25 % fast against the crystal: 1-4 ms of window error per 1.5 s round, enough to leave a 29 ms window after roughly 10-25 s. The failed 16:13 operation lay 24-53 s into a move; this fits. Separately, the node's log timestamps (RTOS tick) advance 1530 ms per 1500 ms round during a move, a 2 % tick error that does not affect the hardware-timer windows but misleads log reading. Consequences for this design: (a) fix `NodeClock` to re-anchor periodically (about every round) while the PM lock is held, a small change independent of groups and valuable for single-node commands too; (b) `start_round` accuracy needs that fix; (c) the fallback rule stays ("after the move time or `FailKeep`") because a moving node really is unreachable until re-anchored.
+1. **Shared headers** (node source, hub vendors): `MacWire.h` AUTH to 3 bits; `MacWireVectors.h` group vectors (exact bytes and tags); stubs for `GroupKeyInstall`, `MacAck.key_id`, `start_round`; `unit_mac_wire_test` update. Host only.
+2. **Node receive path**: key-space refactor of admission (`was_encrypted` -> `authenticated`+kind, per-key Sequencer/AckCache/`last_error_fcnt_`), allow-list before admission, no timing from group frames, group key table + install handler, ack stagger, start-time hold, `cmd_id` ordering rule. Tests incl. mutation checks.
+3. **Hub send path**: group key store, `FrameSeal` group kind, per-copy retag, `HubWire` route, install and re-install on wake report, uplink refuses AUTH 4/5, `mirror_tables_test`.
+4. **`GroupCoordinator`**: completion set, placement plan, supersession, fallback with shared `cmd_id`. proto_sim e2e/seam with 3-6 virtual nodes (A, B, asleep, stale key, motor-deaf), plus the test gaps from the review: group/session FCNT collision in AckCache and ack matching, replay after re-install, members hearing different copies, `cmd_id` inversion, allow-list before admission, key loss on deep sleep then re-install, old node answering `ACK_ERROR` to the install, fallback while deaf.
+5. **App**: YAML schema, `group_cover`, diagnostics.
+6. **Hardware** (approval per action): node 1 OTA, node 2 serial, hub last (old nodes drop group frames, so any order is safe). Check: install after login, group open/close both nodes in Mode A and B, wrong-key fallback, start spread, MIC_FAIL unchanged, section 6 numbers of `project-state.md` unchanged (unicast bytes identical). Production has two Wohnzimmer nodes; the 6-window case is proven in proto_sim only.
+
+## 12. Review 2026-11-26 (Opus, read-only) and how v2 answers it
+
+Blockers: B1 single counter space in node admission (section 5 key space); B2 ack cannot name its counter space (`MacAck.key_id`); B3 re-install reopens replay (counter floor). Major: M1 ack stagger vs real timing (post-burst window); M2 not a `DeliveryService` channel (coordinator); M3 `cmd_id` collisions/order (hub-wide id + node rule); M4 allow-list too late and timing inputs (before admission, no timing); M5 TimeSync not allowed, stop is not a case; M6 keys lost on deep sleep (wake report); M7 benefit only in Mode A (answered by D1: simultaneous start); M8 jam-and-replay worse than unicast (floor, freshness window, rotation); M9 fallback vs motor deafness (D12); M10 house-wide key (D4). Minor: KDF must not derive from public K_root (random key); CTR block separation is irrelevant (GROUP_SEALED deferred); signature airtime +33 ms; hub sealer needs a group kind; asleep members are not queued; no "pending unicast" state exists; HA has no "mixed" state; mixed A+B rooms slip a round; `Sequencer` with `Policy::SlidingWindow` (forward window 1024), not a class `SlidingWindow`; old-node FER accounting; test gaps listed in step 4.
+
+## 13. Still to verify while building
+
+1. Node clock accuracy for `start_round` and burst-end starts during motor operation: step 0 points at a missing re-anchor while light sleep is blocked; confirm with a direct phase measurement (node window start vs the hub's placed copy) before and after a periodic re-anchor.
+2. Whether the node can hold a command until a start time without starving other tasks, and what a node does if a second command arrives while held.
+3. Hub RX behaviour during the 17-copy burst and the post-burst window for up to 6 acks.
+4. mbedTLS/PSA key slot headroom on the node.
+5. Stack/heap budgets: hub send task ~1350/4096 B free; no heap, virtual calls or logging in verify/seal/retag, none under the key lock.
+
+## 14. Progress
+
+**Step 0, confirmed and fixed (2026-12-03/04).** Node commit `9e8da03` (fw 1.1.62, on node `main`, not pushed): while the motor lock is held, node time is re-anchored to the crystal once a second. Measured on node 2: `esp_timer` ran +1512 ppm over a 5.2 s move and +2448 / +2456 ppm over 22.7 s / 24.2 s moves, so 7.9 / 55.6 / 59.5 ms of error that the old firmware would have carried; largest single step 2.8 ms. A cover stop sent mid-move was acked. Residual: windows armed during a move still open about 5 ms off (within the 14 ms guard), presumably because the one-shot durations are still `esp_timer` durations. This residual bounds `start_round` accuracy during a move; measure it in step 6. Node 1 does not run the fix yet.
+
+**Step 1, done (branch `group-wire` in both repos, host-tested only).** AUTH widened to FLAGS bits 5-7 with `Auth::Group = 4`; values 0-3 unchanged on the air; 5-7 dropped. The node drops GROUP frames until step 2. New shared vector `group_cover_op`. The hub's uplink parser would have read a GROUP-flagged uplink as plaintext application traffic; it now refuses it (mutation-checked test). The stubs for `GroupKeyInstall`, `MacAck.key_id` and `start_round` listed under step 1 are not added yet; they come with step 2, where they get their first reader. Results against a clean snapshot of the node commit: node 28/28, hub 1823/1823.
+
