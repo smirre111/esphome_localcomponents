@@ -8186,12 +8186,15 @@ std::vector<uint8_t> pack_group_key(uint32_t fcnt, uint32_t floor, uint32_t key_
 // group key with the key id in the MAC prefix.
 std::vector<uint8_t> group_frame(uint32_t fcnt, const DownlinkView &inner, uint32_t key_id = kGroupKeyId,
                                  uint8_t subnet = kSubnet,
-                                 uint8_t dst = LoraInterface::broadcastAddressing) {
+                                 uint8_t dst = LoraInterface::broadcastAddressing,
+                                 uint32_t burst_idx = 0, uint32_t burst_cnt = 0) {
     DlHdr h;
     h.destaddress   = dst;
     h.destsubnet    = subnet;
     h.senderaddress = kHubAddr;
     h.fcnt          = fcnt;
+    h.burstindex    = burst_idx;
+    h.burstcount    = burst_cnt;
     macwire::WireHdr w = dl_wire_hdr(h, inner.cmd_case, macwire::Auth::Group);
     w.flags = macwire::withAuth(macwire::kFlagAckReq, macwire::Auth::Group);
     std::vector<uint8_t> f = proto_sim::v1_plain_frame(w, dl_body(inner));
@@ -8208,7 +8211,8 @@ std::vector<uint8_t> group_frame(uint32_t fcnt, const DownlinkView &inner, uint3
 
 std::vector<uint8_t> group_cover(uint32_t fcnt, uint32_t cmd_id, uint32_t key_id = kGroupKeyId,
                                  uint8_t subnet = kSubnet,
-                                 uint8_t dst = LoraInterface::broadcastAddressing) {
+                                 uint8_t dst = LoraInterface::broadcastAddressing,
+                                 uint32_t burst_idx = 0, uint32_t burst_cnt = 0) {
     LoraCoverOperation covop = LORA_COVER_OPERATION__INIT;
     covop.covop_case = LORA_COVER_OPERATION__COVOP_OPERATION;
     covop.operation  = COV_OPERATION__CMD_OPEN;
@@ -8216,7 +8220,7 @@ std::vector<uint8_t> group_cover(uint32_t fcnt, uint32_t cmd_id, uint32_t key_id
     DownlinkView v;
     v.cmd_case  = DL_OPERATION;
     v.operation = &covop;
-    return group_frame(fcnt, v, key_id, subnet, dst);
+    return group_frame(fcnt, v, key_id, subnet, dst, burst_idx, burst_cnt);
 }
 
 std::vector<uint8_t> unicast_cover(uint32_t fcnt, uint32_t cmd_id) {
@@ -8451,6 +8455,34 @@ TEST_F(RoomGroup, AnOlderGroupCommandAfterAUnicastOneIsAckedNotRun) {
     feed(group_cover(101, /*cmd_id=*/9));
     EXPECT_EQ(moves(), 0u);
     EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK, 101), 1u);
+}
+
+// Ack stagger (D9): after a burst each member's ack waits for its rank's slot.
+TEST_F(RoomGroup, AnAckAfterABurstWaitsForItsRankSlot) {
+    joinGroup();   // this member is rank 1
+    ASSERT_EQ(disp.getReplyNotBeforeUs(), 0);
+    feed(group_cover(101, /*cmd_id=*/9, kGroupKeyId, kSubnet, LoraInterface::broadcastAddressing,
+                     /*burst_idx=*/5, /*burst_cnt=*/17));
+    EXPECT_EQ(moves(), 1u);
+    const int64_t end = disp.getBurstEndUs();
+    ASSERT_GT(end, nodeclock::nowUs()) << "the burst is still running";
+    EXPECT_EQ(disp.getReplyNotBeforeUs(), end + 40'000 + 1 * 45'000);
+}
+
+TEST_F(RoomGroup, AnAckOfASingleCopyIsNotStaggered) {
+    joinGroup();
+    feed(group_cover(101, /*cmd_id=*/9));   // no burst
+    EXPECT_EQ(moves(), 1u);
+    EXPECT_EQ(disp.getReplyNotBeforeUs(), 0);
+}
+
+TEST(GroupStagger, RankSetsTheSlotAndItIsCapped) {
+    using groupstagger::ackNotBeforeUs;
+    EXPECT_EQ(ackNotBeforeUs(1'000'000, 500'000, 0), 1'040'000);
+    EXPECT_EQ(ackNotBeforeUs(1'000'000, 500'000, 3), 1'040'000 + 3 * 45'000);
+    EXPECT_EQ(ackNotBeforeUs(1'000'000, 500'000, 200), 1'040'000 + 7 * 45'000);
+    EXPECT_EQ(ackNotBeforeUs(1'000'000, 1'000'000, 2), 0) << "no burst in progress";
+    EXPECT_EQ(ackNotBeforeUs(1'000'000, 2'000'000, 2), 0);
 }
 
 TEST_F(RoomGroup, AGroupCommandWithoutAnIdentityIsRefused) {
