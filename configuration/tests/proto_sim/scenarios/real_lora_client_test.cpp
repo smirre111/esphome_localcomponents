@@ -12063,6 +12063,28 @@ TEST(KeyStoreS2, AFrameSealedBeforeAClearIsNeverRetaggedAfterIt) {
     for (uint8_t b : c.tag) EXPECT_EQ(b, 0xAA);
 }
 
+// D8: a Control command's cmd_id comes from one hub-wide counter, so ids order
+// commands across nodes (the node refuses to run one older than what it ran).
+TEST(KeyStoreS2, CommandIdsAreOneHubWideSequenceAcrossNodes) {
+    MsgidGuardFixture f;                                  // node 18
+    LORAClient other;
+    other.set_name("other");
+    other.set_short_address(17);
+    other.set_subnet_address(2);
+    other.set_address(0x0102030405ULL);
+    other.set_time(&f.time);
+    f.tracker.register_client(&other);
+    auto issue = [](LORAClient &c) {
+        c.send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, COV_OPERATION__CMD_OPEN, 0.0f);
+        return SP(c).ctl_cmd().generation;
+    };
+    const uint32_t a = issue(other);
+    const uint32_t b = issue(f.rol);
+    const uint32_t c = issue(other);
+    EXPECT_LT(a, b);
+    EXPECT_LT(b, c) << "node 17's second command is later than node 18's";
+}
+
 TEST(KeyStoreS2, TwoNodesKeepIndependentGenerationsAndSealSnapshots) {
     MsgidGuardFixture f;                                  // node 18, generation 1
     LORAClient other;

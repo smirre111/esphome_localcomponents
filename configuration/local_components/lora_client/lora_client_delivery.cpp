@@ -5,6 +5,7 @@
 // DeliveryPolicy.h's; this performs them. Stage 5 split of lora_client.cpp,
 // moved verbatim. Loop task only (docs/threading-model.md).
 #include "lora_client_internal.h"
+#include "CmdIdSource.h"
 
 namespace esphome
 {
@@ -237,8 +238,11 @@ namespace esphome
       }
       // A NEW logical command, so a previous one still sitting in the transmit
       // queue is now stale. Bumped before the pack, so the frame carries the
-      // generation that supersedes it. See txqueue::SupersedeTable.
-      this->ctl_cmd_.generation++;
+      // generation that supersedes it. See txqueue::SupersedeTable. The number
+      // comes from the hub-wide counter, so it is also the command's cmd_id in
+      // the one ordering every node applies (CmdIdSource.h); per node it still
+      // only grows, which is all the supersede table needs.
+      this->ctl_cmd_.generation = next_cmd_id();
 
       // Security review finding 1: see deferred_until_login's comment. The
       // command's parameters are already stored in the slot, so

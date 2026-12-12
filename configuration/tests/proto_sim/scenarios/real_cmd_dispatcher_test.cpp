@@ -8415,6 +8415,44 @@ TEST_F(RoomGroup, TheUnicastFallbackOfAnExecutedGroupCommandIsAckedNotRunAgain) 
     EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_ACK, 3), 1u);
 }
 
+// Command order (D8): a command at or below the last one executed is acked and
+// not run, whichever way it arrives.
+TEST_F(RoomGroup, AnOlderGroupCommandHeardAfterANewerOneIsAckedNotRun) {
+    joinGroup();
+    feed(group_cover(101, /*cmd_id=*/9));
+    EXPECT_EQ(moves(), 1u);
+    drainMoves();
+    drainTx(disp);
+    feed(group_cover(102, /*cmd_id=*/7));   // overtaken: a late copy of an older command
+    EXPECT_EQ(moves(), 0u);
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK, 102), 1u);
+    feed(group_cover(103, /*cmd_id=*/10));  // a newer one still runs
+    EXPECT_EQ(moves(), 1u);
+}
+
+TEST_F(RoomGroup, AnOlderUnicastCommandAfterAGroupCommandIsAckedNotRun) {
+    joinGroup();
+    feed(group_cover(101, /*cmd_id=*/9));
+    drainMoves();
+    drainTx(disp);
+    feed(unicast_cover(3, /*cmd_id=*/5));   // issued before the group command, retried late
+    EXPECT_EQ(moves(), 0u);
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_ACK, 3), 1u);
+    feed(unicast_cover(4, /*cmd_id=*/11));
+    EXPECT_EQ(moves(), 1u) << "the order only holds back what is older";
+}
+
+TEST_F(RoomGroup, AnOlderGroupCommandAfterAUnicastOneIsAckedNotRun) {
+    joinGroup();
+    feed(unicast_cover(3, /*cmd_id=*/12));
+    EXPECT_EQ(moves(), 1u);
+    drainMoves();
+    drainTx(disp);
+    feed(group_cover(101, /*cmd_id=*/9));
+    EXPECT_EQ(moves(), 0u);
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK, 101), 1u);
+}
+
 TEST_F(RoomGroup, AGroupCommandWithoutAnIdentityIsRefused) {
     joinGroup();
     feed(group_cover(101, /*cmd_id=*/0));
