@@ -21,6 +21,7 @@ typedef struct NodeMacPdu NodeMacPdu;
 typedef struct NodeAppPdu NodeAppPdu;
 typedef struct SysopCmd SysopCmd;
 typedef struct MacAck MacAck;
+typedef struct GroupKeyInstall GroupKeyInstall;
 typedef struct LoginMsg LoginMsg;
 typedef struct ClientRegister ClientRegister;
 typedef struct LoraCoverOperation LoraCoverOperation;
@@ -162,7 +163,8 @@ typedef enum {
   HUB_MAC_PDU__PDU_GRIDSYNC = 21,
   HUB_MAC_PDU__PDU_MODETEST = 22,
   HUB_MAC_PDU__PDU_GRIDBEACON = 23,
-  HUB_MAC_PDU__PDU_GRIDDEMOTE = 24
+  HUB_MAC_PDU__PDU_GRIDDEMOTE = 24,
+  HUB_MAC_PDU__PDU_GROUPKEY = 25
     PROTOBUF_C__FORCE_ENUM_TO_BE_INT_SIZE(HUB_MAC_PDU__PDU__CASE)
 } HubMacPdu__PduCase;
 
@@ -177,6 +179,7 @@ struct  HubMacPdu
     GridBeacon *gridbeacon;
     GridDemote *griddemote;
     GridSync *gridsync;
+    GroupKeyInstall *groupkey;
     MacControl *maccontrol;
     ModeTest *modetest;
   };
@@ -313,10 +316,54 @@ struct  MacAck
   ProtobufCMessage base;
   AckStatus status;
   PhaseReport *phase;
+  /*
+   * 0 = ACKED_FCNT is in the per-node session counter. Otherwise the id of the
+   * group key whose counter it is in (the ack of an AUTH = GROUP frame): the
+   * hub must never match such an ack against a per-node command.
+   */
+  uint32_t key_id;
 };
 #define MAC_ACK__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&mac_ack__descriptor) \
-    , ACK_STATUS__ACK_OK, NULL }
+    , ACK_STATUS__ACK_OK, NULL, 0 }
+
+
+/*
+ * The key of the node's room group (docs/subnet-groupcast-concept.md in the hub
+ * repo). PORT 0, accepted only sealed under the node's session, acked. The node
+ * keeps it in RAM: a reboot or deep sleep loses it. key_id = 0 withdraws it.
+ */
+struct  GroupKeyInstall
+{
+  ProtobufCMessage base;
+  /*
+   * the SUBNET byte of the group's frames, 0..255
+   */
+  uint32_t group_id;
+  /*
+   * goes into the group tag's MAC prefix
+   */
+  uint32_t key_id;
+  /*
+   * 16 bytes, random
+   */
+  ProtobufCBinaryData k_gmac;
+  /*
+   * group frames at or below this FCNT are refused
+   */
+  uint32_t fcnt_floor;
+  /*
+   * this node's place in the group, 0-based
+   */
+  uint32_t rank;
+  /*
+   * members in the group
+   */
+  uint32_t size;
+};
+#define GROUP_KEY_INSTALL__INIT \
+ { PROTOBUF_C_MESSAGE_INIT (&group_key_install__descriptor) \
+    , 0, 0, {0,NULL}, 0, 0, 0 }
 
 
 struct  LoginMsg
@@ -1293,6 +1340,25 @@ MacAck *
 void   mac_ack__free_unpacked
                      (MacAck *message,
                       ProtobufCAllocator *allocator);
+/* GroupKeyInstall methods */
+void   group_key_install__init
+                     (GroupKeyInstall         *message);
+size_t group_key_install__get_packed_size
+                     (const GroupKeyInstall   *message);
+size_t group_key_install__pack
+                     (const GroupKeyInstall   *message,
+                      uint8_t             *out);
+size_t group_key_install__pack_to_buffer
+                     (const GroupKeyInstall   *message,
+                      ProtobufCBuffer     *buffer);
+GroupKeyInstall *
+       group_key_install__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data);
+void   group_key_install__free_unpacked
+                     (GroupKeyInstall *message,
+                      ProtobufCAllocator *allocator);
 /* LoginMsg methods */
 void   login_msg__init
                      (LoginMsg         *message);
@@ -1712,6 +1778,9 @@ typedef void (*SysopCmd_Closure)
 typedef void (*MacAck_Closure)
                  (const MacAck *message,
                   void *closure_data);
+typedef void (*GroupKeyInstall_Closure)
+                 (const GroupKeyInstall *message,
+                  void *closure_data);
 typedef void (*LoginMsg_Closure)
                  (const LoginMsg *message,
                   void *closure_data);
@@ -1793,6 +1862,7 @@ extern const ProtobufCMessageDescriptor node_mac_pdu__descriptor;
 extern const ProtobufCMessageDescriptor node_app_pdu__descriptor;
 extern const ProtobufCMessageDescriptor sysop_cmd__descriptor;
 extern const ProtobufCMessageDescriptor mac_ack__descriptor;
+extern const ProtobufCMessageDescriptor group_key_install__descriptor;
 extern const ProtobufCMessageDescriptor login_msg__descriptor;
 extern const ProtobufCMessageDescriptor client_register__descriptor;
 extern const ProtobufCMessageDescriptor lora_cover_operation__descriptor;

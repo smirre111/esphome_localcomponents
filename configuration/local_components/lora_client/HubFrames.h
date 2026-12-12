@@ -60,6 +60,7 @@ enum DownCase : int
     DL_MODETEST     = 22,
     DL_GRIDBEACON   = 23,
     DL_GRIDDEMOTE   = 24,
+    DL_GROUPKEY     = 25,
 };
 
 struct Down
@@ -80,6 +81,7 @@ struct Down
         ModeTest           *modetest;
         GridBeacon         *gridbeacon;
         GridDemote         *griddemote;
+        GroupKeyInstall    *groupkey;
     };
 };
 
@@ -103,6 +105,7 @@ struct UpAck
     uint32_t     ack_fcnt{0};   // the acknowledged FCNT (header ACKED_FCNT)
     AckStatus    status{ACK_STATUS__ACK_OK};
     PhaseReport *phase{nullptr};
+    uint32_t     key_id{0};     // 0 = ack_fcnt is a session counter; else a group key's
 };
 
 struct Sealed

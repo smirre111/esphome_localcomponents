@@ -277,6 +277,51 @@ void   mac_ack__free_unpacked
   assert(message->base.descriptor == &mac_ack__descriptor);
   protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
 }
+void   group_key_install__init
+                     (GroupKeyInstall         *message)
+{
+  static const GroupKeyInstall init_value = GROUP_KEY_INSTALL__INIT;
+  *message = init_value;
+}
+size_t group_key_install__get_packed_size
+                     (const GroupKeyInstall *message)
+{
+  assert(message->base.descriptor == &group_key_install__descriptor);
+  return protobuf_c_message_get_packed_size ((const ProtobufCMessage*)(message));
+}
+size_t group_key_install__pack
+                     (const GroupKeyInstall *message,
+                      uint8_t       *out)
+{
+  assert(message->base.descriptor == &group_key_install__descriptor);
+  return protobuf_c_message_pack ((const ProtobufCMessage*)message, out);
+}
+size_t group_key_install__pack_to_buffer
+                     (const GroupKeyInstall *message,
+                      ProtobufCBuffer *buffer)
+{
+  assert(message->base.descriptor == &group_key_install__descriptor);
+  return protobuf_c_message_pack_to_buffer ((const ProtobufCMessage*)message, buffer);
+}
+GroupKeyInstall *
+       group_key_install__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data)
+{
+  return (GroupKeyInstall *)
+     protobuf_c_message_unpack (&group_key_install__descriptor,
+                                allocator, len, data);
+}
+void   group_key_install__free_unpacked
+                     (GroupKeyInstall *message,
+                      ProtobufCAllocator *allocator)
+{
+  if(!message)
+    return;
+  assert(message->base.descriptor == &group_key_install__descriptor);
+  protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
+}
 void   login_msg__init
                      (LoginMsg         *message)
 {
@@ -1222,7 +1267,7 @@ void   mode_test_report__free_unpacked
   assert(message->base.descriptor == &mode_test_report__descriptor);
   protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
 }
-static const ProtobufCFieldDescriptor hub_mac_pdu__field_descriptors[5] =
+static const ProtobufCFieldDescriptor hub_mac_pdu__field_descriptors[6] =
 {
   {
     "maccontrol",
@@ -1284,18 +1329,31 @@ static const ProtobufCFieldDescriptor hub_mac_pdu__field_descriptors[5] =
     PROTOBUF_C_FIELD_FLAG_ONEOF,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "groupkey",
+    25,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_MESSAGE,
+    offsetof(HubMacPdu, pdu_case),
+    offsetof(HubMacPdu, groupkey),
+    &group_key_install__descriptor,
+    NULL,
+    PROTOBUF_C_FIELD_FLAG_ONEOF,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned hub_mac_pdu__field_indices_by_name[] = {
   3,   /* field[3] = gridbeacon */
   4,   /* field[4] = griddemote */
   1,   /* field[1] = gridsync */
+  5,   /* field[5] = groupkey */
   0,   /* field[0] = maccontrol */
   2,   /* field[2] = modetest */
 };
 static const ProtobufCIntRange hub_mac_pdu__number_ranges[1 + 1] =
 {
   { 20, 0 },
-  { 0, 5 }
+  { 0, 6 }
 };
 const ProtobufCMessageDescriptor hub_mac_pdu__descriptor =
 {
@@ -1305,7 +1363,7 @@ const ProtobufCMessageDescriptor hub_mac_pdu__descriptor =
   "HubMacPdu",
   "",
   sizeof(HubMacPdu),
-  5,
+  6,
   hub_mac_pdu__field_descriptors,
   hub_mac_pdu__field_indices_by_name,
   1,  hub_mac_pdu__number_ranges,
@@ -1625,7 +1683,7 @@ const ProtobufCMessageDescriptor sysop_cmd__descriptor =
   (ProtobufCMessageInit) sysop_cmd__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor mac_ack__field_descriptors[2] =
+static const ProtobufCFieldDescriptor mac_ack__field_descriptors[3] =
 {
   {
     "status",
@@ -1651,15 +1709,28 @@ static const ProtobufCFieldDescriptor mac_ack__field_descriptors[2] =
     0,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "key_id",
+    3,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(MacAck, key_id),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned mac_ack__field_indices_by_name[] = {
+  2,   /* field[2] = key_id */
   1,   /* field[1] = phase */
   0,   /* field[0] = status */
 };
 static const ProtobufCIntRange mac_ack__number_ranges[1 + 1] =
 {
   { 1, 0 },
-  { 0, 2 }
+  { 0, 3 }
 };
 const ProtobufCMessageDescriptor mac_ack__descriptor =
 {
@@ -1669,11 +1740,114 @@ const ProtobufCMessageDescriptor mac_ack__descriptor =
   "MacAck",
   "",
   sizeof(MacAck),
-  2,
+  3,
   mac_ack__field_descriptors,
   mac_ack__field_indices_by_name,
   1,  mac_ack__number_ranges,
   (ProtobufCMessageInit) mac_ack__init,
+  NULL,NULL,NULL    /* reserved[123] */
+};
+static const ProtobufCFieldDescriptor group_key_install__field_descriptors[6] =
+{
+  {
+    "group_id",
+    1,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(GroupKeyInstall, group_id),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "key_id",
+    2,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(GroupKeyInstall, key_id),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "k_gmac",
+    3,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_BYTES,
+    0,   /* quantifier_offset */
+    offsetof(GroupKeyInstall, k_gmac),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "fcnt_floor",
+    4,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(GroupKeyInstall, fcnt_floor),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "rank",
+    5,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(GroupKeyInstall, rank),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "size",
+    6,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(GroupKeyInstall, size),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+};
+static const unsigned group_key_install__field_indices_by_name[] = {
+  3,   /* field[3] = fcnt_floor */
+  0,   /* field[0] = group_id */
+  2,   /* field[2] = k_gmac */
+  1,   /* field[1] = key_id */
+  4,   /* field[4] = rank */
+  5,   /* field[5] = size */
+};
+static const ProtobufCIntRange group_key_install__number_ranges[1 + 1] =
+{
+  { 1, 0 },
+  { 0, 6 }
+};
+const ProtobufCMessageDescriptor group_key_install__descriptor =
+{
+  PROTOBUF_C__MESSAGE_DESCRIPTOR_MAGIC,
+  "GroupKeyInstall",
+  "GroupKeyInstall",
+  "GroupKeyInstall",
+  "",
+  sizeof(GroupKeyInstall),
+  6,
+  group_key_install__field_descriptors,
+  group_key_install__field_indices_by_name,
+  1,  group_key_install__number_ranges,
+  (ProtobufCMessageInit) group_key_install__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
 static const ProtobufCFieldDescriptor login_msg__field_descriptors[3] =

@@ -38,6 +38,7 @@ SAME_CASE(DL_GRIDSYNC);
 SAME_CASE(DL_MODETEST);
 SAME_CASE(DL_GRIDBEACON);
 SAME_CASE(DL_GRIDDEMOTE);
+SAME_CASE(DL_GROUPKEY);
 SAME_CASE(UL_NOT_SET);
 SAME_CASE(UL_SEALED);
 SAME_CASE(UL_AVAIL);
@@ -70,6 +71,7 @@ static_assert(sizeof(hubframes::UpAck) == sizeof(UplinkAck), "UpAck / UplinkAck 
 SAME_FIELD(hubframes::UpAck, UplinkAck, ack_fcnt);
 SAME_FIELD(hubframes::UpAck, UplinkAck, status);
 SAME_FIELD(hubframes::UpAck, UplinkAck, phase);
+SAME_FIELD(hubframes::UpAck, UplinkAck, key_id);
 static_assert(sizeof(hubframes::Down) == sizeof(DownlinkView), "Down / DownlinkView differ");
 SAME_FIELD(hubframes::Down, DownlinkView, cmd_case);
 SAME_FIELD(hubframes::Down, DownlinkView, sysop);
@@ -103,7 +105,7 @@ TEST(MirrorTables, EveryDownlinkCaseHasThePortAndAckRuleTheNodeHas) {
         EXPECT_EQ(r.ack_req, portmap::ackedWhenExecuted(static_cast<DownlinkCase>(c)))
             << "case " << c << ": the hub's ACK_REQ and the node's 'acked' table disagree";
     }
-    EXPECT_EQ(checked, 11) << "every routed downlink case was compared";
+    EXPECT_EQ(checked, 12) << "every routed downlink case was compared";
 }
 
 // Every uplink case the node sends on a port is classified to that port by the

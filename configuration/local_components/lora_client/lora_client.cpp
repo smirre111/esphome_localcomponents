@@ -713,7 +713,13 @@ namespace esphome
         // refreshed at the one moment it is about to be read — without the
         // periodic per-node uplink §4.4 prices and rejects at 32 nodes.
         this->notePhaseReport_(msg->ack->phase);
-        this->handle_command_ack_(msg->ack->ack_fcnt, msg->ack->status);
+        // An ack naming a group key counts in that key's counter space: the same
+        // number in this node's session space is a different frame.
+        if (msg->ack->key_id == 0)
+          this->handle_command_ack_(msg->ack->ack_fcnt, msg->ack->status);
+        else
+          ESP_LOGW(TAG, "[%s] group ack (key %08x, FCNT %u) and no group command pending",
+                   this->get_name().c_str(), (unsigned) msg->ack->key_id, (unsigned) msg->ack->ack_fcnt);
       }
       // MAC-0: consumed here, never forwarded to a cover or a schedule.
       else if (msg->proto_case == hubframes::UL_MACCONTROL &&

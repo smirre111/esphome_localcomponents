@@ -12786,3 +12786,34 @@ TEST(NodeSessionReport, ANodeRebootIsNotNewsButTheNextReportAfterItIs) {
     const std::string log = testing::internal::GetCapturedStderr();
     EXPECT_EQ(countOf(log, "Node reports its session path"), 1) << log;
 }
+
+namespace {
+struct GroupAckProbe : TrackedOpProbe {
+    using esphome::lora_tracker::LORAListener::dispatch_mac_payload_;
+};
+}  // namespace
+
+// docs/subnet-groupcast-concept.md: an ack that names a group key counts in that
+// key's counter space and must never retire a per-node command with the same number.
+TEST(RealLoraClient, AGroupAckNeverRetiresAPerNodeCommandWithTheSameNumber) {
+    using namespace real_helpers;
+    RealHubHarness h{18, kMacRol2};
+    h.rol.registered_ = true;
+    h.rol.login_state_for_test().confirmed = true;
+    h.rol.send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, COV_OPERATION__CMD_OPEN, 0.0f);
+    auto &op = static_cast<GroupAckProbe &>(h.rol);
+    ASSERT_TRUE(op.ctl().awaiting_ack) << "precondition: a command is in flight";
+
+    hubframes::UpAck ack;
+    ack.ack_fcnt = op.ctl().last_fcnt;
+    ack.key_id   = 0x600DCAFEu;
+    hubframes::Up up;
+    up.proto_case = hubframes::UL_ACK;
+    up.ack        = &ack;
+    op.dispatch_mac_payload_(&up);
+    EXPECT_TRUE(op.ctl().awaiting_ack);
+
+    ack.key_id = 0;
+    op.dispatch_mac_payload_(&up);
+    EXPECT_FALSE(op.ctl().awaiting_ack) << "control: the session ack does retire it";
+}

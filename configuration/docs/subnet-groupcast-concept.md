@@ -19,6 +19,7 @@ Status: **v2, decisions taken; step 0 confirmed and fixed, step 1 done** (2026-1
 | D11 | Jam-and-replay: counter floor on every unicast fallback + stamped-group-frame freshness window in Mode B + daily key rotation. |
 | D12 | Fallback after the move time or `FailKeep`; verify the "deaf while the motor runs" cause first (step 0). |
 | D13 | Feature branches off `main` in both repos; no flash/OTA/push without explicit approval per action. |
+| D14 (2026-12-12) | **A blind belongs to exactly one room** (no overlapping groups; the node holds one group key). The YAML syntax of section 9 is approved. |
 
 ## 1. Goal and the actual problem
 
@@ -78,7 +79,7 @@ Latency cost: up to the burst length plus delay (about 2 s in Mode A) before any
 3. **Counter floor**: the install carries the hub's **current** group FCNT. The node initialises its window there, so re-installing the same key never reopens replay of captured frames.
 4. **Deep sleep / reboot**: the node's `net_key_` pattern is plain RAM and is lost on every sleep; a wake resumes the session without a LOGIN, so the hub does not learn the key is gone. The node reports its held group `key_id` (0 = none) in the wake beacon / check-in; the hub re-installs on mismatch (D10). Asleep members are not served by the group path.
 5. Rotation: at hub boot, on membership change, and daily at the nightly SLEEP window (D11).
-6. The node needs up to a few volatile PSA keys (one per room membership); check the mbedTLS slot limit.
+6. The node needs one volatile key for its single room (D14); check the mbedTLS slot limit.
 
 ## 7. Delivery: `GroupCoordinator` (hub-wide, like `ModeBSupervisor`)
 
@@ -104,7 +105,20 @@ Member paths: Mode A = **one** 17-copy burst for all Mode A members; Mode B = th
 
 ## 9. Application layer
 
-- Hub YAML: nodes with the same `subnet_address` form a room (up to 6 members); `loracover` platform `group_cover`: one HA cover per room, position = average of members (HA has no "mixed" state), commands go to the coordinator. Per-blind entities stay the source of truth for individual state. Schedules stay per node.
+- Hub YAML (approved 2026-12-12, D14): groups are declared explicitly, not inferred from `subnet_address`:
+  ```yaml
+  lora_group:
+    - id: room_wohnzimmer
+      subnet_address: 2        # the group's address on the air (SUBNET)
+      members: [rol_1, rol_2]  # lora_client ids; order = ack rank
+      start: simultaneous      # or: immediate
+  cover:
+    - platform: loracover
+      type: group
+      lora_group_id: room_wohnzimmer
+      name: "Rollladen Wohnzimmer"
+  ```
+  Checks at config time: 2..6 members per group; group address 1..254 and unique per group; a blind is in at most one group (D14); `lora_client.subnet_address` becomes optional and, if given, must equal its group's address. Group cover: position = average of members (HA has no "mixed" state), commands go to the coordinator. Per-blind entities stay the source of truth for individual state. Schedules stay per node. Larger scopes ("whole floor") are not groups: Home Assistant combines rooms, which start one after another, not together.
 - Report per member: reached / acked / fell back / late (coordinator diagnostics, same style as `SessionDiag`).
 
 ## 10. Optional follow-ups
@@ -138,4 +152,12 @@ Blockers: B1 single counter space in node admission (section 5 key space); B2 ac
 **Step 0, confirmed and fixed (2026-12-03/04).** Node commit `9e8da03` (fw 1.1.62, on node `main`, not pushed): while the motor lock is held, node time is re-anchored to the crystal once a second. Measured on node 2: `esp_timer` ran +1512 ppm over a 5.2 s move and +2448 / +2456 ppm over 22.7 s / 24.2 s moves, so 7.9 / 55.6 / 59.5 ms of error that the old firmware would have carried; largest single step 2.8 ms. A cover stop sent mid-move was acked. Residual: windows armed during a move still open about 5 ms off (within the 14 ms guard), presumably because the one-shot durations are still `esp_timer` durations. This residual bounds `start_round` accuracy during a move; measure it in step 6. Node 1 does not run the fix yet.
 
 **Step 1, done (branch `group-wire` in both repos, host-tested only).** AUTH widened to FLAGS bits 5-7 with `Auth::Group = 4`; values 0-3 unchanged on the air; 5-7 dropped. The node drops GROUP frames until step 2. New shared vector `group_cover_op`. The hub's uplink parser would have read a GROUP-flagged uplink as plaintext application traffic; it now refuses it (mutation-checked test). The stubs for `GroupKeyInstall`, `MacAck.key_id` and `start_round` listed under step 1 are not added yet; they come with step 2, where they get their first reader. Results against a clean snapshot of the node commit: node 28/28, hub 1823/1823.
+
+**Step 2, first part (branch `group-wire`, host-tested, node firmware builds).**
+- Proto: `GroupKeyInstall` (`HubMacPdu` 25, PORT 0, accepted only sealed under the session, acked; `key_id` 0 withdraws) and `MacAck.key_id`. `start_round` is not added yet.
+- Node: `GroupLink.h` holds one group (key, replay window with floor, ack cache); the key and tag live in `LinkSecurity::GroupKey`. A group frame needs DST broadcast, SUBNET = held group, port App and a valid tag; then the allow-list (`portmap::groupAllowed`: cover operation only), the group window, and execution. It needs a non-zero `cmd_id`, shares the last-executed `cmd_id` with unicast, and gives no timing input, no uplink retarget and no "session proven". The key is dropped on a LOGIN from a rebooted hub, and is RAM only.
+- **Departure from section 5:** instead of adding a key-space dimension to every unicast admission stage, group frames take their own path (`MacReceiver::receiveGroup_`) with their own counters. The unicast pipeline is unchanged. Blocker B1 is met by separation.
+- Hub: only what keeps the tables in step (route and frame type for `GroupKeyInstall`) and one guard: an ack carrying a `key_id` never retires a per-node command. The hub sends no group frames yet.
+- Results (working trees): node 28/28, hub 1837/1837. Mutation checks: 7 of 8 killed; removing the "install must be sealed" check survives because the plaintext gate already refuses such a frame first.
+- **Still open in step 2:** ack stagger by rank (until then members of a room would answer a burst at the same instant), the common start time (`start_round` and the burst-end delay), and the rule that a cover op with a lower `cmd_id` than the last executed one is not run.
 

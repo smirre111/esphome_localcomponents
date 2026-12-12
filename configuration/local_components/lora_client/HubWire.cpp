@@ -22,6 +22,7 @@ static constexpr RouteRow kRoutes[] = {
     {hubframes::DL_MODETEST,     macwire::kPortMac0Mgmt, false},
     {hubframes::DL_GRIDBEACON,   macwire::kPortMac0Mgmt, false},
     {hubframes::DL_GRIDDEMOTE,   macwire::kPortMac0Mgmt, false},
+    {hubframes::DL_GROUPKEY,     macwire::kPortMac0Mgmt, true},    // sent sealed only
     {hubframes::DL_OPERATION,    macwire::kPortApp,      true},
     {hubframes::DL_SYSOP,        macwire::kPortApp,      true},
     {hubframes::DL_SCHEDULE,     macwire::kPortApp,      true},
@@ -53,6 +54,8 @@ static bool s_mac_pdu(const hubframes::Down *op, ::HubMacPdu *pdu)
         pdu->pdu_case = HUB_MAC_PDU__PDU_GRIDBEACON; pdu->gridbeacon = op->gridbeacon; break;
     case hubframes::DL_GRIDDEMOTE:
         pdu->pdu_case = HUB_MAC_PDU__PDU_GRIDDEMOTE; pdu->griddemote = op->griddemote; break;
+    case hubframes::DL_GROUPKEY:
+        pdu->pdu_case = HUB_MAC_PDU__PDU_GROUPKEY;   pdu->groupkey   = op->groupkey;   break;
     default:
         return false;
     }
@@ -195,6 +198,7 @@ bool Uplink::viewMac_(const macwire::WireHdr &h)
         this->ack_.ack_fcnt = h.acked_fcnt;
         this->ack_.status     = this->mac_->ack->status;
         this->ack_.phase      = this->mac_->ack->phase;
+        this->ack_.key_id     = this->mac_->ack->key_id;
         this->msg_.proto_case = hubframes::UL_ACK;
         this->msg_.ack        = &this->ack_;
         return true;

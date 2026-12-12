@@ -78,7 +78,7 @@ uint8_t dl_port(DownlinkCase c) {
     case DL_LOGIN:
         return macwire::kPortSession;
     case DL_MACCONTROL: case DL_GRIDSYNC: case DL_MODETEST:
-    case DL_GRIDBEACON: case DL_GRIDDEMOTE:
+    case DL_GRIDBEACON: case DL_GRIDDEMOTE: case DL_GROUPKEY:
         return macwire::kPortMac0Mgmt;
     default:
         return macwire::kPortApp;
@@ -87,7 +87,8 @@ uint8_t dl_port(DownlinkCase c) {
 
 // The hub asks for a MAC ACK on exactly these (spec 2.5, HubWire's route table).
 bool dl_ack_req(DownlinkCase c) {
-    return c == DL_OPERATION || c == DL_SYSOP || c == DL_SCHEDULE || c == DL_GRIDSYNC;
+    return c == DL_OPERATION || c == DL_SYSOP || c == DL_SCHEDULE || c == DL_GRIDSYNC ||
+           c == DL_GROUPKEY;
 }
 
 // The body PDU the PORT names, packed. A sysop carries cmd_id 0 ("none").
@@ -112,6 +113,7 @@ std::vector<uint8_t> dl_body(const DownlinkView &op) {
         case DL_MODETEST:   p.modetest   = op.modetest;   break;
         case DL_GRIDBEACON: p.gridbeacon = op.gridbeacon; break;
         case DL_GRIDDEMOTE: p.griddemote = op.griddemote ? op.griddemote : &empty; break;
+        case DL_GROUPKEY:   p.groupkey   = op.groupkey;   break;
         default: break;
         }
         pack(&p.base);
@@ -8141,4 +8143,313 @@ TEST_F(RealNodeFixture, AdmitFrame_ARecentreCountsAsAnAnchorFixAndClearsTheRefus
         << "precondition: the anchor was re-centred";
     EXPECT_EQ(disp.mac0().refusedSinceFix(), 0u)
         << "a re-centre is an anchor fix: the refusals counted against the old anchor are history";
+}
+
+// ---------------------------------------------------------------------------
+// Room groups (docs/subnet-groupcast-concept.md): GroupKeyInstall sealed under
+// the session, then AUTH = GROUP cover operations under that key.
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr uint32_t kGroupKeyId = 0x600DCAFEu;
+const std::array<uint8_t, 16> kGroupKey = {0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+                                           0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F};
+
+DlHdr group_unicast_hdr(uint32_t fcnt) {
+    DlHdr h;
+    h.destaddress   = kNodeAddr;
+    h.destsubnet    = kSubnet;
+    h.senderaddress = kHubAddr;
+    h.fcnt          = fcnt;
+    return h;
+}
+
+std::vector<uint8_t> pack_group_key(uint32_t fcnt, uint32_t floor, uint32_t key_id = kGroupKeyId,
+                                    size_t key_len = 16) {
+    DlHdr hdr = group_unicast_hdr(fcnt);
+    GroupKeyInstall k = GROUP_KEY_INSTALL__INIT;
+    k.group_id   = kSubnet;
+    k.key_id     = key_id;
+    k.k_gmac.data = const_cast<uint8_t *>(kGroupKey.data());
+    k.k_gmac.len  = key_len;
+    k.fcnt_floor = floor;
+    k.rank       = 1;
+    k.size       = 3;
+    DlMsg op;
+    op.header   = &hdr;
+    op.cmd_case = DL_GROUPKEY;
+    op.groupkey = &k;
+    return pack_op(op);
+}
+
+// An AUTH = GROUP frame: broadcast to the group, plaintext body, tag under the
+// group key with the key id in the MAC prefix.
+std::vector<uint8_t> group_frame(uint32_t fcnt, const DownlinkView &inner, uint32_t key_id = kGroupKeyId,
+                                 uint8_t subnet = kSubnet,
+                                 uint8_t dst = LoraInterface::broadcastAddressing) {
+    DlHdr h;
+    h.destaddress   = dst;
+    h.destsubnet    = subnet;
+    h.senderaddress = kHubAddr;
+    h.fcnt          = fcnt;
+    macwire::WireHdr w = dl_wire_hdr(h, inner.cmd_case, macwire::Auth::Group);
+    w.flags = macwire::withAuth(macwire::kFlagAckReq, macwire::Auth::Group);
+    std::vector<uint8_t> f = proto_sim::v1_plain_frame(w, dl_body(inner));
+    std::vector<uint8_t> mi(macwire::kMacInputPrefixBytes);
+    macwire::buildMacInputPrefix(mi.data(), /*downlink=*/true, key_id);
+    mi.insert(mi.end(), f.begin(), f.end() - macwire::kTagBytes);
+    psa_key_id_t kid = PSA_KEY_ID_NULL;
+    EXPECT_TRUE(comm_utils_import_cmac_key(kGroupKey.data(), kGroupKey.size(), &kid));
+    EXPECT_TRUE(cmac_compute_with_key_id(kid, mi.data(), mi.size(),
+                                         f.data() + f.size() - macwire::kTagBytes, macwire::kTagBytes));
+    comm_utils_destroy_key(kid);
+    return f;
+}
+
+std::vector<uint8_t> group_cover(uint32_t fcnt, uint32_t cmd_id, uint32_t key_id = kGroupKeyId,
+                                 uint8_t subnet = kSubnet,
+                                 uint8_t dst = LoraInterface::broadcastAddressing) {
+    LoraCoverOperation covop = LORA_COVER_OPERATION__INIT;
+    covop.covop_case = LORA_COVER_OPERATION__COVOP_OPERATION;
+    covop.operation  = COV_OPERATION__CMD_OPEN;
+    covop.cmd_id     = cmd_id;
+    DownlinkView v;
+    v.cmd_case  = DL_OPERATION;
+    v.operation = &covop;
+    return group_frame(fcnt, v, key_id, subnet, dst);
+}
+
+std::vector<uint8_t> unicast_cover(uint32_t fcnt, uint32_t cmd_id) {
+    DlHdr hdr = group_unicast_hdr(fcnt);
+    LoraCoverOperation covop = LORA_COVER_OPERATION__INIT;
+    covop.covop_case = LORA_COVER_OPERATION__COVOP_OPERATION;
+    covop.operation  = COV_OPERATION__CMD_OPEN;
+    covop.cmd_id     = cmd_id;
+    DlMsg op;
+    op.header    = &hdr;
+    op.cmd_case  = DL_OPERATION;
+    op.operation = &covop;
+    return pack_op(op);
+}
+
+}  // namespace
+
+struct RoomGroup : RealNodeFixture {
+    void feed(std::vector<uint8_t> f) { disp.onReceiveNew(f.data(), static_cast<int>(f.size())); }
+    unsigned moves() { return (unsigned) uxQueueMessagesWaiting(disp.rxCmdQueueNew); }
+    void drainMoves() {
+        blinds_syscmd_base_t c{};
+        while (xQueueReceive(disp.rxCmdQueueNew, &c, 0) == pdTRUE) {}
+    }
+    // A session, then the group key installed at session FCNT 2.
+    void joinGroup(uint32_t floor = 100) {
+        useSession();
+        feed(pack_group_key(2, floor));
+        ASSERT_EQ(disp.groupLink().keyId(), kGroupKeyId);
+        drainTx(disp);
+        drainMoves();
+    }
+    static unsigned count(const std::vector<CmdDispatcher::tx_command_t> &v,
+                          blinds_syscmd_base_t cmd, uint32_t arg) {
+        unsigned n = 0;
+        for (const auto &c : v)
+            if (c.cmd == cmd && c.arg == arg) ++n;
+        return n;
+    }
+};
+
+TEST_F(RoomGroup, ASealedInstallIsAdoptedAndAcked) {
+    useSession();
+    feed(pack_group_key(2, 100));
+    EXPECT_EQ(disp.groupLink().keyId(), kGroupKeyId);
+    EXPECT_EQ(disp.groupLink().groupId(), kSubnet);
+    EXPECT_EQ(disp.groupLink().rank(), 1u);
+    EXPECT_EQ(disp.groupLink().size(), 3u);
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_ACK, 2), 1u);
+}
+
+TEST_F(RoomGroup, APlaintextInstallIsRefusedAndAShortKeyIsAnsweredWithAnError) {
+    useSession();
+    const AutoSeal keep = g_auto_seal;
+    g_auto_seal = AutoSeal{};
+    feed(pack_group_key(2, 0));
+    EXPECT_FALSE(disp.groupLink().holds());
+    EXPECT_TRUE(drainTx(disp).empty()) << "a plaintext frame must not make the node transmit";
+    g_auto_seal = keep;
+    feed(pack_group_key(3, 0, kGroupKeyId, /*key_len=*/8));
+    EXPECT_FALSE(disp.groupLink().holds());
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_ACK_ERROR, 3), 1u);
+}
+
+TEST_F(RoomGroup, AGroupCoverOpRunsOnceAndItsAckIsAGroupAck) {
+    joinGroup();
+    const auto f = group_cover(101, /*cmd_id=*/7);
+    feed(f);
+    EXPECT_EQ(moves(), 1u);
+    auto sent = drainTx(disp);
+    EXPECT_EQ(count(sent, BlindsStatusCmd::SYSCMD_GROUP_ACK, 101), 1u);
+    EXPECT_EQ(count(sent, BlindsStatusCmd::SYSCMD_ACK, 101), 0u);
+    feed(f);   // another copy of the same burst
+    EXPECT_EQ(moves(), 1u);
+    EXPECT_TRUE(drainTx(disp).empty());
+    proto_sim_timer_advance_us(ackcache::kBurstSpanUs + 50'000);
+    feed(f);   // a retry: the ack was lost
+    EXPECT_EQ(moves(), 1u);
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK, 101), 1u);
+}
+
+TEST_F(RoomGroup, TheAckOnTheAirNamesTheGroupKey) {
+    joinGroup();
+    while (disp.runOneTxCommand()) {}
+    lif.drain_tx_queue();
+    feed(group_cover(101, 7));
+    while (disp.runOneTxCommand()) {}
+    const auto frames = lif.drain_tx_queue();
+    unsigned acks = 0;
+    for (const auto &f : frames) {
+        macwire::WireHdr h;
+        size_t off = 0, len = 0;
+        ASSERT_TRUE(macwire::decode(f.data(), f.size(), &h, &off, &len));
+        if (h.port != macwire::kPortMac0Mgmt)
+            continue;
+        std::vector<uint8_t> pt(len);
+        uint8_t iv[framecrypto::kCtrBlockBytes];
+        framecrypto::buildCtrInitialBlock(kAutoSessionNonce, kNodeAddr, /*downlink=*/false, h.fcnt, 0, iv);
+        ASSERT_TRUE(disp.ctrEncryptForTest(iv, f.data() + off, len, pt.data()));
+        NodeMacPdu *p = node_mac_pdu__unpack(nullptr, pt.size(), pt.data());
+        ASSERT_NE(p, nullptr);
+        if (p->pdu_case == NODE_MAC_PDU__PDU_ACK) {
+            ++acks;
+            EXPECT_EQ(h.acked_fcnt, 101u);
+            EXPECT_EQ(p->ack->key_id, kGroupKeyId);
+        }
+        node_mac_pdu__free_unpacked(p, nullptr);
+    }
+    EXPECT_EQ(acks, 1u);
+}
+
+TEST_F(RoomGroup, FramesForAnotherGroupAnotherKeyOrAUnicastAddressDoNothing) {
+    joinGroup();
+    feed(group_cover(101, 7, kGroupKeyId + 1));                    // tag under another key id
+    feed(group_cover(102, 8, kGroupKeyId, kSubnet + 1));           // another group
+    feed(group_cover(103, 9, kGroupKeyId, kSubnet, kNodeAddr));    // not broadcast
+    auto bad = group_cover(104, 10);
+    bad[bad.size() - 1] ^= 0x01;
+    feed(bad);
+    EXPECT_EQ(moves(), 0u);
+    EXPECT_TRUE(drainTx(disp).empty());
+    EXPECT_EQ(disp.groupLink().windowMark(), 100u) << "an unverified frame never moves the window";
+}
+
+TEST_F(RoomGroup, WithoutAKeyAGroupFrameIsDropped) {
+    useSession();
+    feed(group_cover(1, 7));
+    EXPECT_EQ(moves(), 0u);
+    EXPECT_TRUE(drainTx(disp).empty());
+}
+
+TEST_F(RoomGroup, OnlyACoverOperationIsAllowedUnderAGroupKeyAndARefusalLeavesNoTrace) {
+    joinGroup();
+    DownlinkView v;
+    v.cmd_case = DL_SYSOP;
+    v.sysop    = CLIENT_OPERATION__CMD_OTA;
+    feed(group_frame(101, v));
+    EXPECT_EQ(moves(), 0u);
+    EXPECT_EQ(uxQueueMessagesWaiting(disp.sysCmdQueueNew), 0u);
+    EXPECT_TRUE(drainTx(disp).empty());
+    EXPECT_EQ(disp.groupLink().windowMark(), 100u);
+    // A case that carries a body: only the allow-list keeps it from the application.
+    TimeSync ts = TIME_SYNC__INIT;
+    ts.epoch    = 1796320143u;
+    v.cmd_case  = DL_TIMESYNC;
+    v.timesync  = &ts;
+    feed(group_frame(101, v));
+    EXPECT_TRUE(drainTx(disp).empty());
+    EXPECT_EQ(disp.groupLink().windowMark(), 100u);
+    feed(group_cover(101, 7));   // the counter was not consumed
+    EXPECT_EQ(moves(), 1u);
+}
+
+TEST_F(RoomGroup, TheFloorRefusesOldCountersAndAReinstallNeverLowersIt) {
+    joinGroup(/*floor=*/100);
+    feed(group_cover(100, 7));
+    feed(group_cover(99, 8));
+    EXPECT_EQ(moves(), 0u);
+    feed(group_cover(150, 9));
+    EXPECT_EQ(moves(), 1u);
+    drainMoves();
+    feed(pack_group_key(3, /*floor=*/10));   // the same key again, with an old floor
+    EXPECT_EQ(disp.groupLink().windowMark(), 150u);
+    feed(group_cover(150, 12));              // seen
+    feed(group_cover(99, 13));               // below the first floor
+    EXPECT_EQ(moves(), 0u);
+    feed(pack_group_key(4, /*floor=*/200));  // a raised floor closes everything under it
+    feed(group_cover(180, 14));
+    EXPECT_EQ(moves(), 0u);
+    feed(group_cover(201, 15));
+    EXPECT_EQ(moves(), 1u);
+}
+
+TEST_F(RoomGroup, TheGroupCounterAndTheSessionCounterAreSeparate) {
+    joinGroup(/*floor=*/0);
+    feed(group_cover(500, 7));
+    EXPECT_EQ(moves(), 1u);
+    drainMoves();
+    feed(unicast_cover(3, 8));   // far below the group counter
+    EXPECT_EQ(moves(), 1u);
+    drainMoves();
+    drainTx(disp);
+    feed(group_cover(3, 12));    // the number the session just used
+    EXPECT_EQ(moves(), 0u) << "3 is far behind the group window";
+    feed(group_cover(501, 13));
+    EXPECT_EQ(moves(), 1u);
+}
+
+TEST_F(RoomGroup, TheUnicastFallbackOfAnExecutedGroupCommandIsAckedNotRunAgain) {
+    joinGroup();
+    feed(group_cover(101, /*cmd_id=*/7));
+    drainMoves();
+    drainTx(disp);
+    feed(unicast_cover(3, /*cmd_id=*/7));
+    EXPECT_EQ(moves(), 0u);
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_ACK, 3), 1u);
+}
+
+TEST_F(RoomGroup, AGroupCommandWithoutAnIdentityIsRefused) {
+    joinGroup();
+    feed(group_cover(101, /*cmd_id=*/0));
+    EXPECT_EQ(moves(), 0u);
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 101), 1u);
+    proto_sim_timer_advance_us(ackcache::kBurstSpanUs + 50'000);
+    feed(group_cover(101, 0));
+    auto sent = drainTx(disp);
+    EXPECT_EQ(count(sent, BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 101), 1u);
+    EXPECT_EQ(count(sent, BlindsStatusCmd::SYSCMD_GROUP_ACK, 101), 0u);
+}
+
+TEST_F(RoomGroup, ALoginFromARebootedHubDropsTheGroupKey) {
+    joinGroup();
+    proto_sim_timer_advance_us(60'000'000);
+    g_auto_seal = AutoSeal{};
+    feed(pack_login_op(/*msgid=*/1, kAutoSessionNonce + 1, /*hub_rebooted=*/true));
+    EXPECT_FALSE(disp.groupLink().holds());
+}
+
+TEST_F(RoomGroup, AQueuedGroupAckIsNotSentOnceTheKeyIsGone) {
+    joinGroup();
+    while (disp.runOneTxCommand()) {}
+    lif.drain_tx_queue();
+    feed(group_cover(101, 7));
+    feed(pack_group_key(3, 0, /*key_id=*/0, /*key_len=*/0));   // withdrawn before the ack is built
+    ASSERT_FALSE(disp.groupLink().holds());
+    while (disp.runOneTxCommand()) {}
+    unsigned acks_for_101 = 0;
+    for (const auto &f : lif.drain_tx_queue()) {
+        macwire::WireHdr h;
+        size_t off = 0, len = 0;
+        ASSERT_TRUE(macwire::decode(f.data(), f.size(), &h, &off, &len));
+        if (h.ack() && h.acked_fcnt == 101u)
+            ++acks_for_101;
+    }
+    EXPECT_EQ(acks_for_101, 0u) << "it would read as an ack of session FCNT 101";
 }
