@@ -91,7 +91,10 @@ bool dl_ack_req(DownlinkCase c) {
            c == DL_GROUPKEY;
 }
 
-// The body PDU the PORT names, packed. A sysop carries cmd_id 0 ("none").
+// A sysop carries cmd_id 0 ("none") unless a test sets this.
+static uint32_t g_sysop_cmd_id = 0;
+
+// The body PDU the PORT names, packed.
 std::vector<uint8_t> dl_body(const DownlinkView &op) {
     std::vector<uint8_t> out;
     auto pack = [&](const ProtobufCMessage *m) {
@@ -128,7 +131,7 @@ std::vector<uint8_t> dl_body(const DownlinkView &op) {
     case DL_COVERCONFIG:  p.coverconfig  = op.coverconfig;  break;
     case DL_TIMESYNC:     p.timesync     = op.timesync;     break;
     case DL_SCHEDULE:     p.schedule     = op.schedule;     break;
-    case DL_SYSOP:        sc.op = op.sysop; p.sysop = &sc; break;
+    case DL_SYSOP:        sc.op = op.sysop; sc.cmd_id = g_sysop_cmd_id; p.sysop = &sc; break;
     default: break;
     }
     pack(&p.base);
@@ -8434,16 +8437,63 @@ TEST_F(RoomGroup, AnOlderGroupCommandHeardAfterANewerOneIsAckedNotRun) {
     EXPECT_EQ(moves(), 1u);
 }
 
-TEST_F(RoomGroup, AnOlderUnicastCommandAfterAGroupCommandIsAckedNotRun) {
+// The group guard is forgeable (anyone holding the room key), so it must not
+// gate the session: an older unicast still runs after a group command. The hub's
+// coordinator supersedes a member's pending unicast instead (concept section 14).
+TEST_F(RoomGroup, AnOlderUnicastCommandIsNotHeldBackByAGroupCommand) {
     joinGroup();
     feed(group_cover(101, /*cmd_id=*/9));
     drainMoves();
     drainTx(disp);
-    feed(unicast_cover(3, /*cmd_id=*/5));   // issued before the group command, retried late
-    EXPECT_EQ(moves(), 0u);
+    feed(unicast_cover(3, /*cmd_id=*/5));
+    EXPECT_EQ(moves(), 1u);
     EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_ACK, 3), 1u);
-    feed(unicast_cover(4, /*cmd_id=*/11));
-    EXPECT_EQ(moves(), 1u) << "the order only holds back what is older";
+}
+
+TEST_F(RoomGroup, AForgedGroupCommandIdCannotShutOutTheSession) {
+    joinGroup();
+    sys.setAutoMode(false);
+    feed(group_cover(101, /*cmd_id=*/0xFFFFFFFFu));   // a key holder's frame
+    EXPECT_EQ(moves(), 1u);
+    drainMoves();
+    drainTx(disp);
+    feed(unicast_cover(3, /*cmd_id=*/5));
+    EXPECT_EQ(moves(), 1u) << "a unicast cover op still runs";
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_ACK, 3), 1u);
+    drainMoves();
+
+    g_sysop_cmd_id = 6;
+    DlHdr hdr = group_unicast_hdr(4);
+    DlMsg op;
+    op.header   = &hdr;
+    op.cmd_case = DL_SYSOP;
+    op.sysop    = CLIENT_OPERATION__CMD_MODE_AUTO;
+    feed(pack_op(op));
+    g_sysop_cmd_id = 0;
+    EXPECT_TRUE(sys.getAutoMode()) << "a sysop still runs";
+
+    feed(group_cover(102, /*cmd_id=*/20));   // the forged id does hold back later group frames
+    EXPECT_EQ(moves(), 0u);
+}
+
+TEST_F(RoomGroup, AnAckQueuedUnderOneKeyIsNotSentUnderAnother) {
+    joinGroup();
+    while (disp.runOneTxCommand()) {}
+    lif.drain_tx_queue();
+    feed(group_cover(101, 7));
+    // the room's key is replaced before the ack is built; FCNT 101 belonged to the old key
+    feed(pack_group_key(3, 0, /*key_id=*/kGroupKeyId + 1));
+    ASSERT_EQ(disp.groupLink().keyId(), kGroupKeyId + 1);
+    while (disp.runOneTxCommand()) {}
+    unsigned acks_for_101 = 0;
+    for (const auto &f : lif.drain_tx_queue()) {
+        macwire::WireHdr h;
+        size_t off = 0, len = 0;
+        ASSERT_TRUE(macwire::decode(f.data(), f.size(), &h, &off, &len));
+        if (h.ack() && h.acked_fcnt == 101u)
+            ++acks_for_101;
+    }
+    EXPECT_EQ(acks_for_101, 0u) << "it would confirm a frame of the new key";
 }
 
 TEST_F(RoomGroup, AnOlderGroupCommandAfterAUnicastOneIsAckedNotRun) {
@@ -8474,6 +8524,15 @@ TEST_F(RoomGroup, AnAckOfASingleCopyIsNotStaggered) {
     feed(group_cover(101, /*cmd_id=*/9));   // no burst
     EXPECT_EQ(moves(), 1u);
     EXPECT_EQ(disp.getReplyNotBeforeUs(), 0);
+}
+
+TEST(GroupStagger, ASlottedReplySkipsTheRandomBackoffOnlyWhileTheSlotIsRecent) {
+    using groupstagger::replyIsSlotted;
+    EXPECT_FALSE(replyIsSlotted(0, 1'000'000)) << "no hold was ever set";
+    EXPECT_TRUE(replyIsSlotted(1'000'000, 1'000'000)) << "just reached the slot";
+    EXPECT_TRUE(replyIsSlotted(1'000'000, 1'400'000));
+    EXPECT_FALSE(replyIsSlotted(1'000'000, 1'600'000)) << "a later, unrelated reply backs off as usual";
+    EXPECT_TRUE(replyIsSlotted(1'000'000, 900'000)) << "still waiting for the slot";
 }
 
 TEST(GroupStagger, RankSetsTheSlotAndItIsCapped) {
