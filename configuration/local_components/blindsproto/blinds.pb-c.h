@@ -790,10 +790,15 @@ struct  NodeWakeBeacon
    * as CoverPosition.positionUnknown
    */
   protobuf_c_boolean positionunknown;
+  /*
+   * The room-group key id this node holds in RAM (0 = none). A deep sleep or reboot
+   * loses it without a LOGIN, so the hub re-installs when this is not its key's id.
+   */
+  uint32_t groupkeyid;
 };
 #define NODE_WAKE_BEACON__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&node_wake_beacon__descriptor) \
-    , WAKE_REASON__WAKE_BOOT, 0, 0, NODE_MODE__MODE_INTERACTIVE, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+    , WAKE_REASON__WAKE_BOOT, 0, 0, NODE_MODE__MODE_INTERACTIVE, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
 
 
 /*

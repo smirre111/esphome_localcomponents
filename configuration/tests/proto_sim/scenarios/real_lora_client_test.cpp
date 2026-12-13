@@ -12839,3 +12839,141 @@ TEST(RealLoraClient, AGroupAckNeverRetiresAPerNodeCommandWithTheSameNumber) {
     op.dispatch_mac_payload_(&up);
     EXPECT_FALSE(op.ctl().awaiting_ack) << "control: the session ack does retire it";
 }
+
+// ---------------------------------------------------------------------------
+// Room-group key install (docs/subnet-groupcast-concept.md section 6, review F5):
+// the hub installs the key after EVERY login (every LOGIN says "hub rebooted", so
+// the node has dropped it) and when a beacon names a key the book does not hold.
+// ---------------------------------------------------------------------------
+namespace {
+using esphome::lora_tracker::groupbook::GroupKeyBook;
+struct GroupKeyProbe : LORAClient {
+    using esphome::lora_tracker::LORAListener::handle_beacon_;
+    using esphome::lora_tracker::LORAListener::handle_command_ack_;
+    using esphome::lora_tracker::LORAListener::group_install_refused_;
+    using esphome::lora_tracker::LORAListener::group_key_installed_;
+};
+GroupKeyProbe &GKP(LORAClient &c) { return static_cast<GroupKeyProbe &>(c); }
+// A book with one room, 18 (the fixture's node) at rank 1 behind node 17.
+struct RoomBook {
+    RoomBook() {
+        GroupKeyBook::hub().clearForTest();
+        EXPECT_EQ(GroupKeyBook::hub().declare(3, {17, 18}), esphome::lora_tracker::groupbook::Declare::Ok);
+    }
+    ~RoomBook() { GroupKeyBook::hub().clearForTest(); }
+};
+bool groupInstallInFlight(LORAClient &c) {
+    return c.dlv_slot_for_test(esphome::lora_tracker::CH_GROUP).awaiting_ack;
+}
+void groupBeacon(LORAClient &c, uint32_t held_key_id, uint32_t fw) {
+    NodeWakeBeacon b = NODE_WAKE_BEACON__INIT;
+    b.reason         = (WakeReason) WAKE_REASON__WAKE_TIMER_CHECKIN;
+    b.mode           = NODE_MODE__MODE_AUTO;
+    b.groupkeyid     = held_key_id;
+    b.fwversion      = fw;
+    GKP(c).handle_beacon_(&b);
+}
+}  // namespace
+
+TEST(GroupKeyBookTest, DeclareChecksAndWhatAMemberIsTold) {
+    using namespace esphome::lora_tracker::groupbook;
+    auto &book = GroupKeyBook::hub();
+    book.clearForTest();
+    EXPECT_EQ(book.declare(0, {1, 2}), Declare::BadGroupId);
+    EXPECT_EQ(book.declare(255, {1, 2}), Declare::BadGroupId);
+    EXPECT_EQ(book.declare(3, {1}), Declare::BadSize);
+    EXPECT_EQ(book.declare(3, {1, 2, 3, 4, 5, 6, 7}), Declare::BadSize);
+    EXPECT_EQ(book.declare(3, {1, 1}), Declare::MemberInGroup);
+    ASSERT_EQ(book.declare(3, {5, 6, 7}), Declare::Ok);
+    EXPECT_EQ(book.declare(3, {8, 9}), Declare::BadGroupId) << "group address is unique";
+    EXPECT_EQ(book.declare(4, {7, 9}), Declare::MemberInGroup) << "a blind is in one room (D14)";
+
+    Install a, b, none;
+    ASSERT_TRUE(book.install(5, &a));
+    ASSERT_TRUE(book.install(7, &b));
+    EXPECT_FALSE(book.install(9, &none));
+    EXPECT_EQ(a.group_id, 3u);
+    EXPECT_EQ(a.rank, 0u);
+    EXPECT_EQ(b.rank, 2u);
+    EXPECT_EQ(a.size, 3u);
+    EXPECT_NE(a.key_id, 0u);
+    EXPECT_EQ(a.key_id, b.key_id);
+    EXPECT_EQ(0, memcmp(a.key, b.key, kKeyBytes)) << "one key per room";
+    EXPECT_EQ(book.keyIdOf(9), 0u);
+
+    // The floor is the last FCNT issued: a re-install never reopens an old frame.
+    EXPECT_EQ(book.nextFcnt(3), 1u);
+    EXPECT_EQ(book.nextFcnt(3), 2u);
+    ASSERT_TRUE(book.install(5, &a));
+    EXPECT_EQ(a.fcnt_floor, 2u);
+    // A new key restarts the counter, and is a different key.
+    Install before = a;
+    ASSERT_TRUE(book.rotate(3));
+    ASSERT_TRUE(book.install(5, &a));
+    EXPECT_NE(a.key_id, before.key_id);
+    EXPECT_NE(0, memcmp(a.key, before.key, kKeyBytes));
+    EXPECT_EQ(a.fcnt_floor, 0u);
+    book.clearForTest();
+}
+
+TEST(GroupKeyInstall, IsSentAfterEveryLoginAndAckedOnItsOwnChannel) {
+    RoomBook room;
+    MsgidGuardFixture f;                                   // node 18; the login is done
+    ASSERT_TRUE(f.rol.login_acked());
+    EXPECT_FALSE(groupInstallInFlight(f.rol)) << "deferred past the TimeSync, like the grid";
+    f.clock.tick(2200);
+    ASSERT_TRUE(groupInstallInFlight(f.rol)) << "F5: a login drops the node's key, so it is installed";
+    auto &s = f.rol.dlv_slot_for_test(esphome::lora_tracker::CH_GROUP);
+    EXPECT_NE(s.last_fcnt, 0u);
+    GKP(f.rol).handle_command_ack_(s.last_fcnt);
+    EXPECT_FALSE(groupInstallInFlight(f.rol));
+    EXPECT_EQ(GKP(f.rol).group_key_installed_, GroupKeyBook::hub().keyIdOf(18));
+}
+
+TEST(GroupKeyInstall, NothingForANodeInNoRoom) {
+    GroupKeyBook::hub().clearForTest();
+    MsgidGuardFixture f;
+    f.clock.tick(2200);
+    EXPECT_FALSE(groupInstallInFlight(f.rol));
+    groupBeacon(f.rol, 0, 10200);
+    f.clock.tick(2200);
+    EXPECT_FALSE(groupInstallInFlight(f.rol));
+}
+
+TEST(GroupKeyInstall, ABeaconNamingAnotherKeyInstallsAgainAndTheRightKeyDoesNot) {
+    RoomBook room;
+    MsgidGuardFixture f;
+    f.clock.tick(2200);
+    auto &s = f.rol.dlv_slot_for_test(esphome::lora_tracker::CH_GROUP);
+    GKP(f.rol).handle_command_ack_(s.last_fcnt);
+    ASSERT_FALSE(groupInstallInFlight(f.rol));
+
+    const uint32_t id = GroupKeyBook::hub().keyIdOf(18);
+    groupBeacon(f.rol, id, 10200);                         // it holds the right key
+    f.clock.tick(2200);
+    EXPECT_FALSE(groupInstallInFlight(f.rol)) << "nothing to install";
+
+    groupBeacon(f.rol, 0, 10200);                          // woke from deep sleep: key gone
+    f.clock.tick(2200);
+    EXPECT_TRUE(groupInstallInFlight(f.rol)) << "the wake report is how the hub learns it";
+}
+
+TEST(GroupKeyInstall, ANodeThatRefusesTheCaseIsNotAskedAgainUntilItsFirmwareChanges) {
+    RoomBook room;
+    MsgidGuardFixture f;
+    f.clock.tick(2200);
+    auto &s = f.rol.dlv_slot_for_test(esphome::lora_tracker::CH_GROUP);
+    ASSERT_TRUE(s.awaiting_ack);
+    groupBeacon(f.rol, 0, 10100);                          // records the firmware (re-arms the install)
+    GKP(f.rol).handle_command_ack_(s.last_fcnt, ACK_STATUS__ACK_ERROR);   // "no such case"
+    ASSERT_FALSE(groupInstallInFlight(f.rol));
+    ASSERT_TRUE(GKP(f.rol).group_install_refused_);
+
+    groupBeacon(f.rol, 0, 10100);
+    f.clock.tick(2200);
+    EXPECT_FALSE(groupInstallInFlight(f.rol)) << "same firmware, same answer";
+
+    groupBeacon(f.rol, 0, 10300);                          // updated
+    f.clock.tick(2200);
+    EXPECT_TRUE(groupInstallInFlight(f.rol));
+}

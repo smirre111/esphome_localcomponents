@@ -262,6 +262,13 @@ constexpr Policy kConfigPushPolicy = {Mode::Fire, Shape::Bare, Resend::SameBytes
 constexpr Policy kConfigAckedPolicy = {Mode::Acked, Shape::Auto, Resend::SameBytes, 3, 5000,
                                        GiveUpAction::FailKeep, false, false, true};
 
+// GroupKeyInstall: sealed, placed like any placed frame, REBUILT on every resend so a
+// retry carries the key the book holds NOW (a rotation in between must not re-send the
+// old one). Giving up only logs: the node stays out of the room fast path and the
+// hub's unicast fallback serves it; the next login or beacon starts a fresh ladder.
+constexpr Policy kGroupKeyPolicy = {Mode::Acked, Shape::Auto, Resend::Rebuild, 3, 5000,
+                                    GiveUpAction::FailKeep, false, true, false};
+
 // Whether a Fire request is held back now. An Acked request is never held here (its
 // own ladder defers its retries, see onAckTimeout).
 constexpr bool fireDeferred(const Policy &p, bool relogin_pending)

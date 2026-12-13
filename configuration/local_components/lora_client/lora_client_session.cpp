@@ -1041,6 +1041,12 @@ namespace esphome
         // can the node authenticate an encrypted downlink.
         this->set_timeout("timesync_push", 750, [this]() { this->send_timesync(); });
 
+        // Every LOGIN says "the hub rebooted" (review F5), so the node has dropped
+        // its room key: install it again, after the TimeSync.
+        if (groupinstall::wantInstall(groupbook::GroupKeyBook::hub().keyIdOf(this->short_address_),
+                                      0, this->group_install_refused_, true))
+          this->schedule_group_install_(1800);
+
         // D1: give a node its grid back on every confirmed session.
         //
         // MEASURED 2026-09-13. GridSync used to be sent from enable_timed_mode()

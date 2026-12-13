@@ -33,6 +33,8 @@
 #include "esphome/components/lora_client/MacWire.h"
 // S8 / W5c: the internal frame types and the v1 body codec.
 #include "esphome/components/lora_client/HubFrames.h"
+#include "esphome/components/lora_client/GroupKeyBook.h"
+#include "esphome/components/lora_client/GroupInstallPolicy.h"
 #include "esphome/components/lora_client/HubWire.h"
 #include <memory>
 
@@ -1409,6 +1411,14 @@ namespace esphome
       void     send_demote_sweep_burst_();
       // The node's own account of its REGISTER / LOGIN path, from a beacon.
       void     note_beacon_session_report_(const ::NodeWakeBeacon *b);
+      // Room-group key (GroupKeyBook): installed after every login and whenever a
+      // beacon says the node holds another key id. One acked request on CH_GROUP.
+      void     note_beacon_group_key_(const ::NodeWakeBeacon *b);
+      void     schedule_group_install_(uint32_t delay_ms);
+      void     send_group_install_();
+      bool     group_install_refused_{false};   // the node answered ACK_ERROR: no such case
+      uint32_t group_refused_fw_{0};            // the firmware that said so
+      uint32_t group_key_installed_{0};         // key id the node acked; 0 = none
       void     note_position_unknown_(bool unknown);
       bool     last_position_unknown_{false};
       sessiondiag::NodeReport last_node_report_{};

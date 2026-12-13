@@ -111,7 +111,8 @@ namespace esphome
       CH_CONFIG  = 1,   // ScheduleConfig
       CH_MAC     = 2,   // GridSync (enable)
       CH_SETUP   = 3,   // ClientConfig / CoverConfig, acked (one at a time, in order)
-      kDeliveryChannels = 4,
+      CH_GROUP   = 4,   // GroupKeyInstall: the node's room-group key, acked
+      kDeliveryChannels = 5,
       // A Fire request (TimeSync, ClientConfig, CoverConfig) occupies no channel: it
       // is sent once and forgotten, and never touches a slot.
       CH_NONE    = 0xFF

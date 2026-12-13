@@ -1460,6 +1460,82 @@ static const char *s_wake_reason_name(int r)
     // change. A register_seq that did not reach NVS is a fault in waiting -- after
     // the node's next reboot the hub refuses its REGISTER as a replay (HB14) until
     // the hub itself restarts -- so that one is a warning.
+    // ---- the room-group key (GroupKeyBook, concept section 6) ---------------------
+
+    // A beacon names the key id the node holds. A deep sleep or reboot loses the key
+    // without a LOGIN, so a mismatch is the hub's only sign of it.
+    void LORAListener::note_beacon_group_key_(const ::NodeWakeBeacon *b)
+    {
+      // A newer firmware may know the case the old one refused.
+      if (this->group_install_refused_ && b->fwversion != this->group_refused_fw_)
+        this->group_install_refused_ = false;
+      this->group_key_installed_ = b->groupkeyid;
+      const uint32_t book_id = groupbook::GroupKeyBook::hub().keyIdOf(this->short_address_);
+      if (groupinstall::wantInstall(book_id, b->groupkeyid, this->group_install_refused_, false))
+        this->schedule_group_install_(1500);
+    }
+
+    void LORAListener::schedule_group_install_(uint32_t delay_ms)
+    {
+      // One timer per node: a login and a beacon close together make one install.
+      this->set_timeout("group_install", delay_ms, [this]() { this->send_group_install_(); });
+    }
+
+    void LORAListener::send_group_install_()
+    {
+      // Decided when the timer was set; the node may have refused since.
+      groupbook::Install probe;
+      if (this->group_install_refused_ ||
+          !groupbook::GroupKeyBook::hub().install(this->short_address_, &probe))
+        return;
+      DeliveryRequest req;
+      req.what   = "GroupKeyInstall";
+      req.policy = deliverypolicy::kGroupKeyPolicy;
+      // Rebuilt on every attempt: the book's key NOW, with its counter floor NOW.
+      req.encode = [this](bool, uint32_t *, const DeliveryRequest::FrameFn &frame) {
+        groupbook::Install in;
+        if (!groupbook::GroupKeyBook::hub().install(this->short_address_, &in))
+          return false;
+        GroupKeyInstall gki = GROUP_KEY_INSTALL__INIT;
+        gki.group_id   = in.group_id;
+        gki.key_id     = in.key_id;
+        gki.k_gmac.data = in.key;
+        gki.k_gmac.len  = groupbook::kKeyBytes;
+        gki.fcnt_floor = in.fcnt_floor;
+        gki.rank       = in.rank;
+        gki.size       = in.size;
+        hubframes::Down op{};
+        op.cmd_case = hubframes::DL_GROUPKEY;
+        op.groupkey = &gki;
+        if (frame(&op))
+          return true;
+        ESP_LOGE(TAG, "[%s] Failed to pack GroupKeyInstall", this->get_name().c_str());
+        return false;
+      };
+      req.place = [this](const MacFrame &f, const DeliveryAttempt &) {
+        this->send_aligned_(f.bytes.data(), f.bytes.size(), f.seal);
+      };
+      req.on_delivered = [this, key_id = probe.key_id](const DeliveryConfirm &) {
+        this->group_key_installed_ = key_id;
+        ESP_LOGI(TAG, "[%s] Room key acknowledged (key %08x)", this->get_name().c_str(),
+                 (unsigned) key_id);
+        return true;
+      };
+      req.on_fail = [this]() {
+        ESP_LOGW(TAG, "[%s] Room key not acknowledged after its retries: no group fast path "
+                      "until the next login or beacon", this->get_name().c_str());
+      };
+      // The node HEARD it and refused: firmware without the case. Asking again changes
+      // nothing, so stop until its firmware changes.
+      req.on_abandon = [this]() {
+        this->group_install_refused_ = true;
+        this->group_refused_fw_      = this->node_fw_version_;
+        ESP_LOGW(TAG, "[%s] Room key refused by the node (firmware %u): not asked again",
+                 this->get_name().c_str(), (unsigned) this->node_fw_version_);
+      };
+      this->deliver_(CH_GROUP, std::move(req));
+    }
+
     void LORAListener::note_beacon_session_report_(const ::NodeWakeBeacon *b)
     {
       sessiondiag::NodeReport r;
@@ -1512,6 +1588,7 @@ void LORAListener::handle_beacon_(const ::NodeWakeBeacon *b)
         return;
       this->note_beacon_session_report_(b);
       this->note_position_unknown_(b->positionunknown);
+      this->note_beacon_group_key_(b);
 
       this->last_beacon_reason_  = b->reason;
       this->node_mode_           = b->mode;

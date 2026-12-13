@@ -335,7 +335,7 @@ namespace esphome
 
     const char *DeliveryService::timer_name(DeliveryChannel ch)
     {
-      static const char *const kNames[kDeliveryChannels] = {"dlv_ctl", "dlv_cfg", "dlv_mac", "dlv_set"};
+      static const char *const kNames[kDeliveryChannels] = {"dlv_ctl", "dlv_cfg", "dlv_mac", "dlv_set", "dlv_grp"};
       return kNames[ch];
     }
 

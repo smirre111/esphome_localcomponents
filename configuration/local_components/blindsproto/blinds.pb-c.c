@@ -2751,7 +2751,7 @@ const ProtobufCMessageDescriptor cover_position__descriptor =
   (ProtobufCMessageInit) cover_position__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor node_wake_beacon__field_descriptors[27] =
+static const ProtobufCFieldDescriptor node_wake_beacon__field_descriptors[28] =
 {
   {
     "reason",
@@ -3077,11 +3077,24 @@ static const ProtobufCFieldDescriptor node_wake_beacon__field_descriptors[27] =
     0,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "groupKeyId",
+    41,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(NodeWakeBeacon, groupkeyid),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned node_wake_beacon__field_indices_by_name[] = {
   6,   /* field[6] = awakeWindow_ms */
   9,   /* field[9] = clockValid */
   10,   /* field[10] = fwVersion */
+  27,   /* field[27] = groupKeyId */
   3,   /* field[3] = mode */
   7,   /* field[7] = nextEventEpoch */
   2,   /* field[2] = nodeEpoch */
@@ -3111,7 +3124,7 @@ static const ProtobufCIntRange node_wake_beacon__number_ranges[2 + 1] =
 {
   { 1, 0 },
   { 26, 12 },
-  { 0, 27 }
+  { 0, 28 }
 };
 const ProtobufCMessageDescriptor node_wake_beacon__descriptor =
 {
@@ -3121,7 +3134,7 @@ const ProtobufCMessageDescriptor node_wake_beacon__descriptor =
   "NodeWakeBeacon",
   "",
   sizeof(NodeWakeBeacon),
-  27,
+  28,
   node_wake_beacon__field_descriptors,
   node_wake_beacon__field_indices_by_name,
   2,  node_wake_beacon__number_ranges,
