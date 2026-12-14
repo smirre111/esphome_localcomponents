@@ -54,6 +54,13 @@ inline size_t frameLen(const macwire::WireHdr &h, size_t body_len)
 bool assemble(const macwire::WireHdr &h, const uint8_t *body, size_t body_len,
               std::vector<uint8_t> *out);
 
+// A room-group cover operation, unsealed: AUTH = GROUP, ACK_REQ, DST broadcast,
+// SUBNET = the group id, PORT App, then the body (cmd_id inside) and 8 B of tag room.
+// LinkSecurity::sealGroupFrameV1 writes the tag; MAC-0 restamps and re-tags each copy.
+bool assembleGroupCover(uint8_t group_id, uint8_t hub_addr, uint32_t fcnt,
+                        const ::LoraCoverOperation *op, uint32_t cmd_id,
+                        std::vector<uint8_t> *out);
+
 // The internal header of a wire header (the fields dispatch reads).
 void toHdr(const macwire::WireHdr &h, hubframes::Hdr *out);
 

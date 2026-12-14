@@ -390,6 +390,101 @@ TEST(MacWireVectorsHub, CoverOpSealedStampedOnMark) {
     EXPECT_EQ(restampLike(f.bytes, v, f.seal), B(v.frame, v.frame_len));
 }
 
+// A room-group frame (AUTH = GROUP): the hub's own framing, group seal, MAC-0 restamp
+// and per-copy sealer produce the node's vector bytes and tag.
+TEST(MacWireVectorsHub, GroupCoverOpSealedStampedAndRetaggedPerCopy) {
+    const mv::Vector &v = vec("group_cover_op");
+    ASSERT_EQ(psa_crypto_init(), PSA_SUCCESS);
+    ASSERT_TRUE(mac2::LinkSecurity::hub().installGroupKey(v.subnet, mv::kGroupKeyId, mv::kKGroup));
+    LoraCoverOperation covop = LORA_COVER_OPERATION__INIT;
+    covop.covop_case = LORA_COVER_OPERATION__COVOP_POSITION;
+    covop.position   = 0.25f;
+    Bytes frame;
+    ASSERT_TRUE(hubwire::assembleGroupCover(v.subnet, mv::kHubAddr, v.fcnt, &covop, 7, &frame));
+    mac2::FrameSeal seal;
+    ASSERT_EQ(mac2::LinkSecurity::hub().sealGroupFrameV1(frame.data(), frame.size(), &seal),
+              mac2::LinkSecurity::Seal::Ok);
+    EXPECT_TRUE(seal.sealed && seal.group && !seal.kauth);
+    // As packed it already carries a valid tag (no stamp, copy 0 of 1).
+    uint8_t tag[8];
+    proto_sim::v1_tag(mv::kKGroup, true, mv::kGroupKeyId, frame.data(), frame.size() - 8, tag);
+    EXPECT_EQ(B(tag, 8), Bytes(frame.end() - 8, frame.end()));
+    // The binding survives its trip through MAC-0 (a u64) intact.
+    const mac2::FrameSeal back = mac2::FrameSeal::fromBinding(seal.binding());
+    EXPECT_TRUE(back.sealed && back.group && !back.kauth);
+    EXPECT_EQ(back.peer, v.subnet);
+    EXPECT_EQ(back.key_epoch, mv::kGroupKeyId);
+    EXPECT_EQ(restampLike(frame, v, seal), B(v.frame, v.frame_len));
+    mac2::LinkSecurity::hub().removeGroupKey(v.subnet);
+}
+
+TEST(MacWireV1Group, ACopyIsRetaggedOnlyUnderTheKeyItWasSealedWith) {
+    const mv::Vector &v = vec("group_cover_op");
+    auto &sec = mac2::LinkSecurity::hub();
+    ASSERT_EQ(psa_crypto_init(), PSA_SUCCESS);
+    ASSERT_TRUE(sec.installGroupKey(v.subnet, mv::kGroupKeyId, mv::kKGroup));
+    LoraCoverOperation covop = LORA_COVER_OPERATION__INIT;
+    covop.covop_case = LORA_COVER_OPERATION__COVOP_POSITION;
+    covop.position   = 0.25f;
+    Bytes frame;
+    ASSERT_TRUE(hubwire::assembleGroupCover(v.subnet, mv::kHubAddr, v.fcnt, &covop, 7, &frame));
+    mac2::FrameSeal seal;
+    ASSERT_EQ(sec.sealGroupFrameV1(frame.data(), frame.size(), &seal), mac2::LinkSecurity::Seal::Ok);
+    uint64_t binding = seal.binding();
+    mac::MacHdr copy;
+    copy.dst = macwire::kBroadcast; copy.subnet = v.subnet; copy.fcnt = v.fcnt;
+    uint8_t tag[8];
+    EXPECT_TRUE(mac2::LinkSecurity::copySealerV1(&binding, copy, frame.data(), frame.size() - 8, tag));
+
+    mac::MacHdr other = copy;
+    other.subnet = v.subnet + 1;
+    EXPECT_FALSE(mac2::LinkSecurity::copySealerV1(&binding, other, frame.data(), frame.size() - 8, tag))
+        << "a copy of another room's frame";
+    other = copy;
+    other.dst = 0x12;
+    EXPECT_FALSE(mac2::LinkSecurity::copySealerV1(&binding, other, frame.data(), frame.size() - 8, tag))
+        << "a unicast copy is never a group copy";
+
+    // Rotation: the new key makes every copy of the old frame stale, none is tagged.
+    ASSERT_TRUE(sec.installGroupKey(v.subnet, mv::kGroupKeyId + 1, mv::kKGroup));
+    EXPECT_FALSE(mac2::LinkSecurity::copySealerV1(&binding, copy, frame.data(), frame.size() - 8, tag));
+    sec.removeGroupKey(v.subnet);
+    EXPECT_EQ(sec.groupKeyId(v.subnet), 0u);
+    Bytes again;
+    ASSERT_TRUE(hubwire::assembleGroupCover(v.subnet, mv::kHubAddr, v.fcnt, &covop, 7, &again));
+    mac2::FrameSeal none;
+    EXPECT_EQ(sec.sealGroupFrameV1(again.data(), again.size(), &none), mac2::LinkSecurity::Seal::NoKey);
+    EXPECT_FALSE(none.sealed);
+}
+
+TEST(MacWireV1Group, OnlyAGroupFrameForTheBroadcastAddressIsSealedAsOne) {
+    const mv::Vector &v = vec("group_cover_op");
+    auto &sec = mac2::LinkSecurity::hub();
+    ASSERT_EQ(psa_crypto_init(), PSA_SUCCESS);
+    ASSERT_TRUE(sec.installGroupKey(v.subnet, mv::kGroupKeyId, mv::kKGroup));
+    LoraCoverOperation covop = LORA_COVER_OPERATION__INIT;
+    covop.covop_case = LORA_COVER_OPERATION__COVOP_POSITION;
+    covop.position   = 0.25f;
+    Bytes frame;
+    mac2::FrameSeal seal;
+    EXPECT_FALSE(hubwire::assembleGroupCover(v.subnet, mv::kHubAddr, 0, &covop, 7, &frame)) << "FCNT 0";
+    EXPECT_FALSE(hubwire::assembleGroupCover(v.subnet, mv::kHubAddr, 1, nullptr, 7, &frame));
+    // A session frame handed to the group sealer is refused, tag untouched.
+    ASSERT_TRUE(hubwire::assembleGroupCover(v.subnet, mv::kHubAddr, 1, &covop, 7, &frame));
+    Bytes unicast = frame;
+    unicast[2] = 0x12;   // DST
+    EXPECT_EQ(sec.sealGroupFrameV1(unicast.data(), unicast.size(), &seal), mac2::LinkSecurity::Seal::Failed);
+    Bytes sessionAuth = frame;
+    sessionAuth[1] = (uint8_t)((sessionAuth[1] & 0x1F) | (1u << 5));   // AUTH = SESSION
+    EXPECT_EQ(sec.sealGroupFrameV1(sessionAuth.data(), sessionAuth.size(), &seal), mac2::LinkSecurity::Seal::Failed);
+    EXPECT_FALSE(seal.sealed);
+    // A spent counter is refused.
+    Bytes spent;
+    ASSERT_TRUE(hubwire::assembleGroupCover(v.subnet, mv::kHubAddr, macwire::kFcntLimit, &covop, 7, &spent));
+    EXPECT_EQ(sec.sealGroupFrameV1(spent.data(), spent.size(), &seal), mac2::LinkSecurity::Seal::FcntSpent);
+    sec.removeGroupKey(v.subnet);
+}
+
 TEST(MacWireVectorsHub, SysopOtaCarriesItsCmdId) {
     VectorSession s;
     Hub hub;

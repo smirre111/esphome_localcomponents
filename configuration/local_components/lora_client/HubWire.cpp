@@ -121,6 +121,29 @@ bool packDownlinkBody(const hubframes::Down *op, uint32_t cmd_id, uint8_t *out,
     return s_app_pdu(op, &pdu, &covop, &sysop, cmd_id) && s_pack(&pdu.base, out, cap, len);
 }
 
+bool assembleGroupCover(uint8_t group_id, uint8_t hub_addr, uint32_t fcnt,
+                        const ::LoraCoverOperation *op, uint32_t cmd_id,
+                        std::vector<uint8_t> *out)
+{
+    if (op == nullptr || fcnt == 0)
+        return false;
+    hubframes::Down down{};
+    down.cmd_case  = hubframes::DL_OPERATION;
+    down.operation = const_cast< ::LoraCoverOperation *>(op);
+    uint8_t body[macwire::kMaxFrameBytes];
+    size_t  body_len = 0;
+    if (!packDownlinkBody(&down, cmd_id, body, sizeof(body), &body_len))
+        return false;
+    macwire::WireHdr h;
+    h.flags  = macwire::withAuth(macwire::kFlagAckReq, macwire::Auth::Group);
+    h.dst    = macwire::kBroadcast;
+    h.src    = hub_addr;
+    h.subnet = group_id;
+    h.fcnt   = fcnt;
+    h.port   = macwire::kPortApp;
+    return assemble(h, body, body_len, out);
+}
+
 bool assemble(const macwire::WireHdr &h, const uint8_t *body, size_t body_len,
               std::vector<uint8_t> *out)
 {

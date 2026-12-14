@@ -4,6 +4,7 @@
 // existed, lora_tracker.cpp reached no compiler in this suite, and two review
 // findings lived in that gap.
 
+#include "esphome/components/lora_client/GroupKeyBook.h"
 #include "PendingData.h"
 #include <gtest/gtest.h>
 
@@ -1123,6 +1124,25 @@ TEST(RealTrackerDefer, AMarkIsNotPlacedOnTopOfAnotherPlacedMark) {
     EXPECT_EQ(f.t.nextClearT0ForSlotUs(BeaconFixture::kSlot, f.a, 1,
                                        BeaconFixture::kMarkLen, false),
               first + (int64_t) timedgrid::kRoundUs);
+}
+
+// Review F1 (group concept): the hub holds RX for the response window after a burst that
+// expects replies. The largest room's staggered acks (rank 5 leaves 40 + 5 x 45 ms after
+// the burst and takes ~36 ms on air) must fall inside it, or the last members' acks are
+// never heard.
+TEST(RealTrackerTx, TheResponseWindowCoversTheLargestRoomsAckStagger) {
+    using namespace esphome::lora_tracker::groupbook;
+    lorahal::rec().reset();
+    proto_sim_timer_reset();
+    TxProbe t;
+    t.init();
+    auto frame = packedOperationFrame();
+    TxPolicy answered;
+    answered.copies = 1;
+    ASSERT_TRUE(t.send(frame.data(), frame.size(), answered));
+    ASSERT_TRUE(t.serviceTxQueue(0));
+    EXPECT_GE(t.postTxHoldMs(), listenWindowMs(kMaxMembers));
+    EXPECT_EQ(listenWindowMs(2), 40u + 2 * 45 + 40 + 20);
 }
 
 TEST(RealTrackerTx, TheResponseWindowIsHeldOnlyAfterAnAnsweredFrame) {

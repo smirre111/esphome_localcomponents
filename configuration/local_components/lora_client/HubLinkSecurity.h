@@ -70,12 +70,17 @@ struct FrameSeal
     // MAC wire v1 only: the frame's tag is a K_AUTH MIC (LOGIN), recomputed per
     // copy because it covers the raw BURST_IDX/BURST_CNT bytes.
     bool      kauth{false};
+    // A room-group frame (AUTH = GROUP, concept section 5): `peer` is the GROUP id
+    // (the SUBNET byte) and `key_epoch` the group KEY ID, so a copy is retagged only
+    // under the very key it was sealed with; a rotated key makes it stale.
+    bool      group{false};
     // The opaque 64-bit value MAC-0 stores with the frame and hands back to
     // LinkSecurity::copySealerV1 as its ctx (a pointer to it). Bit 62 is the
     // K_AUTH marker.
     uint64_t binding() const
     {
         return sealed ? ((1ull << 63) | (kauth ? (1ull << 62) : 0ull) |
+                         (group ? (1ull << 61) : 0ull) |
                          ((uint64_t) peer << 32) | key_epoch)
                       : 0;
     }
@@ -84,6 +89,7 @@ struct FrameSeal
         FrameSeal f;
         f.sealed    = (b >> 63) != 0;
         f.kauth     = f.sealed && ((b >> 62) & 1u) != 0;
+        f.group     = f.sealed && ((b >> 61) & 1u) != 0;
         f.peer      = static_cast<mac::Addr>((b >> 32) & 0xFF);
         f.key_epoch = static_cast<uint32_t>(b & 0xFFFFFFFFu);
         return f;
@@ -226,10 +232,29 @@ public:
                              size_t n, uint8_t tag[8]);
     // (AUTH = FLEET, the GridBeacon tag, is the management unit's: mac_mgmt.cpp.)
 
+    // -- room groups (AUTH = GROUP, concept section 5) -------------------------
+    // The room's K_gmac imported ONCE into a PSA slot (never per copy). A second call
+    // for the same group replaces the key (rotation) and destroys the old slot.
+    bool     installGroupKey(uint8_t group_id, uint32_t key_id, const uint8_t key[16]);
+    void     removeGroupKey(uint8_t group_id);
+    uint32_t groupKeyId(uint8_t group_id) const;   // 0 = no key
+    // Tag a whole group frame in place (its header already encoded; the last 8 bytes
+    // are the tag room). The body stays plaintext. NoKey: no key for h.subnet.
+    Seal     sealGroupFrameV1(uint8_t *frame, size_t len, FrameSeal *seal);
+
 private:
     bool authTagV1_(bool downlink, const uint8_t *bytes, size_t n, uint8_t (&tag)[kTagBytes]);
     Retag macUnderKeyLock_(const FrameSeal &seal, const uint8_t *bytes, size_t n,
                            uint8_t (&out)[kTagBytes]);
+    Retag retagGroup_(const FrameSeal &seal, const mac::MacHdr &copy, const uint8_t *bytes,
+                      size_t n, uint8_t (&out)[kTagBytes]);
+    struct GroupSlot
+    {
+        uint32_t     key_id{0};
+        psa_key_id_t key{PSA_KEY_ID_NULL};
+    };
+    mutable std::mutex           group_mutex_;
+    std::map<uint8_t, GroupSlot> groups_;
     SessionKeyStore store_;
     psa_key_id_t    auth_key_{PSA_KEY_ID_NULL};
 };

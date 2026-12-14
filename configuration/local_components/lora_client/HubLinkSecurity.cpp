@@ -448,6 +448,91 @@ LinkSecurity::Seal LinkSecurity::sealFrameV1(uint8_t *frame, size_t hdr_len, siz
     return Seal::Ok;
 }
 
+// ---- room groups ------------------------------------------------------------
+
+bool LinkSecurity::installGroupKey(uint8_t group_id, uint32_t key_id, const uint8_t key[16])
+{
+    if (key_id == 0 || key == nullptr)
+        return false;
+    psa_key_id_t fresh = PSA_KEY_ID_NULL;
+    if (!s_import_cmac_key(key, 16, &fresh))
+        return false;
+    std::lock_guard<std::mutex> lock(this->group_mutex_);
+    GroupSlot &g = this->groups_[group_id];
+    if (g.key != PSA_KEY_ID_NULL)
+        psa_destroy_key(g.key);
+    g.key    = fresh;
+    g.key_id = key_id;
+    return true;
+}
+
+void LinkSecurity::removeGroupKey(uint8_t group_id)
+{
+    std::lock_guard<std::mutex> lock(this->group_mutex_);
+    auto it = this->groups_.find(group_id);
+    if (it == this->groups_.end())
+        return;
+    if (it->second.key != PSA_KEY_ID_NULL)
+        psa_destroy_key(it->second.key);
+    this->groups_.erase(it);
+}
+
+uint32_t LinkSecurity::groupKeyId(uint8_t group_id) const
+{
+    std::lock_guard<std::mutex> lock(this->group_mutex_);
+    auto it = this->groups_.find(group_id);
+    return it == this->groups_.end() ? 0u : it->second.key_id;
+}
+
+LinkSecurity::Seal LinkSecurity::sealGroupFrameV1(uint8_t *frame, size_t len, FrameSeal *seal)
+{
+    macwire::WireHdr h;
+    if (!s_v1_frame_ok(frame, len, &h) || h.auth() != macwire::Auth::Group ||
+        h.dst != macwire::kBroadcast || len < kTagBytes)
+        return Seal::Failed;
+    if (h.fcnt == 0 || h.fcnt >= macwire::kFcntLimit)
+        return Seal::FcntSpent;
+    std::unique_ptr<V1SealWork> work(new (std::nothrow) V1SealWork);   // heap: esp_timer stack
+    if (!work)
+        return Seal::Failed;
+    std::lock_guard<std::mutex> lock(this->group_mutex_);
+    auto it = this->groups_.find(h.subnet);
+    if (it == this->groups_.end() || it->second.key == PSA_KEY_ID_NULL)
+        return Seal::NoKey;
+    size_t  in_len = 0;
+    uint8_t tag[kTagBytes];
+    if (!s_v1_mac_input(true, it->second.key_id, frame, len - kTagBytes, work->in, &in_len) ||
+        !s_cmac8(it->second.key, work->in, in_len, tag))
+        return Seal::Failed;
+    memcpy(frame + len - kTagBytes, tag, sizeof(tag));
+    *seal           = FrameSeal{};
+    seal->sealed    = true;
+    seal->group     = true;
+    seal->peer      = h.subnet;
+    seal->key_epoch = it->second.key_id;
+    return Seal::Ok;
+}
+
+// The per-copy path of a group frame: one stack buffer, one psa_mac_compute, no heap
+// and no logging, under the group lock only (never under keys_mutex_).
+LinkSecurity::Retag LinkSecurity::retagGroup_(const FrameSeal &seal, const mac::MacHdr &copy,
+                                              const uint8_t *bytes, size_t n,
+                                              uint8_t (&out)[kTagBytes])
+{
+    if (copy.dst != macwire::kBroadcast || copy.subnet != seal.peer)
+        return Retag::Failed;   // a copy of another frame
+    uint8_t in[macwire::kMacInputPrefixBytes + kMaxCt];
+    size_t  len = 0;
+    std::lock_guard<std::mutex> lock(this->group_mutex_);
+    auto it = this->groups_.find(seal.peer);
+    if (it == this->groups_.end() || it->second.key_id != seal.key_epoch)
+        return Retag::Stale;   // rotated or removed since this frame was sealed
+    if (!s_v1_mac_input(true, it->second.key_id, bytes, n, in, &len) ||
+        !s_cmac8(it->second.key, in, len, out))
+        return Retag::Failed;
+    return Retag::Ok;
+}
+
 bool LinkSecurity::authTagV1_(bool downlink, const uint8_t *bytes, size_t n,
                               uint8_t (&tag)[kTagBytes])
 {
@@ -519,6 +604,13 @@ LinkSecurity::Retag LinkSecurity::retagFrameV1(const FrameSeal &seal, const mac:
     if (n > kMaxCt || (n > 0 && bytes == nullptr))
         return Retag::Failed;
     uint8_t   out[kTagBytes];
+    if (seal.group)
+    {
+        const Retag g = this->retagGroup_(seal, copy, bytes, n, out);
+        if (g == Retag::Ok)
+            memcpy(tag, out, sizeof(out));
+        return g;
+    }
     FrameSeal bound = seal;
     if (copy.dst != seal.peer)
         bound.key_epoch = ~seal.key_epoch;   // a copy for another node: never this frame's
