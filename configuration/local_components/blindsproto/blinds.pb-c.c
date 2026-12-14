@@ -1980,7 +1980,7 @@ const ProtobufCMessageDescriptor client_register__descriptor =
   (ProtobufCMessageInit) client_register__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor lora_cover_operation__field_descriptors[3] =
+static const ProtobufCFieldDescriptor lora_cover_operation__field_descriptors[7] =
 {
   {
     "operation",
@@ -2018,16 +2018,68 @@ static const ProtobufCFieldDescriptor lora_cover_operation__field_descriptors[3]
     0,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "start_round",
+    4,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(LoraCoverOperation, start_round),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "start_offset_us",
+    5,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(LoraCoverOperation, start_offset_us),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "epoch_s",
+    6,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(LoraCoverOperation, epoch_s),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "floor_fcnt",
+    7,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(LoraCoverOperation, floor_fcnt),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned lora_cover_operation__field_indices_by_name[] = {
   2,   /* field[2] = cmd_id */
+  5,   /* field[5] = epoch_s */
+  6,   /* field[6] = floor_fcnt */
   0,   /* field[0] = operation */
   1,   /* field[1] = position */
+  4,   /* field[4] = start_offset_us */
+  3,   /* field[3] = start_round */
 };
 static const ProtobufCIntRange lora_cover_operation__number_ranges[1 + 1] =
 {
   { 1, 0 },
-  { 0, 3 }
+  { 0, 7 }
 };
 const ProtobufCMessageDescriptor lora_cover_operation__descriptor =
 {
@@ -2037,7 +2089,7 @@ const ProtobufCMessageDescriptor lora_cover_operation__descriptor =
   "LoraCoverOperation",
   "",
   sizeof(LoraCoverOperation),
-  3,
+  7,
   lora_cover_operation__field_descriptors,
   lora_cover_operation__field_indices_by_name,
   1,  lora_cover_operation__number_ranges,

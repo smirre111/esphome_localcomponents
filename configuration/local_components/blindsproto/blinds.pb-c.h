@@ -438,6 +438,24 @@ struct  LoraCoverOperation
    * not run again.
    */
   uint32_t cmd_id;
+  /*
+   * Group frames only (concept section 15; a unicast op leaves all four 0).
+   * Common start instant in HUB-grid coordinates, the same as the per-copy
+   * STAMP: round (u24) and microseconds into that round. start_round 0 and
+   * start_offset_us 0 = start on receipt (always so for STOP).
+   */
+  uint32_t start_round;
+  uint32_t start_offset_us;
+  /*
+   * Hub wall clock (seconds) when the command was decided; a node with a wall
+   * clock refuses a frame more than a few seconds off (replay freshness).
+   */
+  uint32_t epoch_s;
+  /*
+   * Unicast fallback of a group command: the group counter at issue. A node
+   * discards group frames at or below it (D11).
+   */
+  uint32_t floor_fcnt;
   LoraCoverOperation__CovopCase covop_case;
   union {
     /*
@@ -449,7 +467,7 @@ struct  LoraCoverOperation
 };
 #define LORA_COVER_OPERATION__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&lora_cover_operation__descriptor) \
-    , 0, LORA_COVER_OPERATION__COVOP__NOT_SET, {0} }
+    , 0, 0, 0, 0, 0, LORA_COVER_OPERATION__COVOP__NOT_SET, {0} }
 
 
 /*
