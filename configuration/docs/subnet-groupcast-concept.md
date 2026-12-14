@@ -226,3 +226,5 @@ Blockers: B1 single counter space in node admission (section 5 key space); B2 ac
 - D15: `kMaxHold` 5 s and `kLateTolerance` one round acceptable?
 - D16: a reversing member starting about 1 s late is accepted (no pre-stop on the whole room)?
 - D17: the hub wall clock for `epoch_s` comes from the TimeSync source already in use; a node without a wall clock relies on the stamp/round check only?
+
+**Section 15 progress (2026-12-14).** (a) done: LoraCoverOperation 4..7 (start_round, start_offset_us, epoch_s, loor_fcnt), golden vector group_cover_start (node 7c53d2a, hub d95f045). (b) done: GroupStart.h (groupstart::decide: StartNow / Hold / RefuseNoStamp / RefuseTooFar / RefuseTooLate / RefuseStale; STOP never held, epoch judged only on a node with a wall clock, zero epoch never fresh); 8 mutations killed; node 29/29, hub 1856/1856. Not wired into eceiveGroup_ yet: that comes with (c), the hold.
