@@ -23,6 +23,8 @@
 #include "MotorCtrl.h"
 #include "SystemCtrl.h"
 #include "LoraInterface.h"
+#include "LoraTiming.h"
+#include "GroupStart.h"
 #include "CmdDispatcher.h"
 #include "CmdDispatcherTestPeer.h"   // review N19: private members via the peer
 
@@ -32,6 +34,8 @@ extern "C" {
 }
 
 #include "sim/crypto.h"
+
+extern "C" uint64_t proto_sim_timer_last_once_us;   // esp_idf_stubs.c: the last esp_timer_start_once timeout
 
 #include <array>
 #include <psa/crypto.h>
@@ -8760,4 +8764,24 @@ TEST_F(RoomGroup, ANodeWithAWallClockRefusesAStaleFrameAndAcceptsAFreshOne) {
     EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 102), 1u) << "no epoch at all";
     feedNow(group_cover_start(103, 7, 100, 1, (uint32_t) tv.tv_sec));
     EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK, 103), 1u);
+}
+
+// The drive edge, not the release, is the start: the hold lets go one motor lead early.
+TEST_F(RoomGroup, TheHeldCommandIsReleasedOneMotorLeadBeforeItsStartInstant) {
+    joinHeld();
+    const auto f = group_cover_start(101, 7, 100, 1);
+    const int64_t rx_us = esp_timer_get_time();
+    const int64_t start_local =
+        loratiming::t0FromRxDoneUs(rx_us, static_cast<uint32_t>(f.size())) + 1'500'000;
+    feedNow(f);
+    const int64_t release = start_local - groupstart::kMotorLeadUs;
+    EXPECT_NEAR(static_cast<double>(proto_sim_timer_last_once_us), static_cast<double>(release - rx_us), 100.0)
+        << "the one-shot is armed for the release, not for the start";
+    proto_sim_timer_advance_us(release - 20'000 - rx_us);
+    proto_sim_timer_fire_all();
+    EXPECT_EQ(moves(), 0u) << "20 ms before the release";
+    proto_sim_timer_advance_us(40'000);
+    proto_sim_timer_fire_all();
+    EXPECT_EQ(moves(), 1u) << "20 ms after the release, and well before the start instant";
+    EXPECT_LT(esp_timer_get_time(), start_local);
 }
