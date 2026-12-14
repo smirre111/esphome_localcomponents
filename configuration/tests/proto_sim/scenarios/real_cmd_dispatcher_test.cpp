@@ -8190,7 +8190,8 @@ std::vector<uint8_t> pack_group_key(uint32_t fcnt, uint32_t floor, uint32_t key_
 std::vector<uint8_t> group_frame(uint32_t fcnt, const DownlinkView &inner, uint32_t key_id = kGroupKeyId,
                                  uint8_t subnet = kSubnet,
                                  uint8_t dst = LoraInterface::broadcastAddressing,
-                                 uint32_t burst_idx = 0, uint32_t burst_cnt = 0) {
+                                 uint32_t burst_idx = 0, uint32_t burst_cnt = 0, bool stamped = false,
+                                 uint32_t fire_round = 0, uint32_t fire_off_us = 0) {
     DlHdr h;
     h.destaddress   = dst;
     h.destsubnet    = subnet;
@@ -8198,8 +8199,11 @@ std::vector<uint8_t> group_frame(uint32_t fcnt, const DownlinkView &inner, uint3
     h.fcnt          = fcnt;
     h.burstindex    = burst_idx;
     h.burstcount    = burst_cnt;
+    h.firestamped   = stamped;
+    h.fireround     = fire_round;
+    h.fireoffsetus  = fire_off_us;
     macwire::WireHdr w = dl_wire_hdr(h, inner.cmd_case, macwire::Auth::Group);
-    w.flags = macwire::withAuth(macwire::kFlagAckReq, macwire::Auth::Group);
+    w.flags = macwire::withAuth(macwire::kFlagAckReq | (stamped ? macwire::kFlagStamped : 0), macwire::Auth::Group);
     std::vector<uint8_t> f = proto_sim::v1_plain_frame(w, dl_body(inner));
     std::vector<uint8_t> mi(macwire::kMacInputPrefixBytes);
     macwire::buildMacInputPrefix(mi.data(), /*downlink=*/true, key_id);
@@ -8226,6 +8230,31 @@ std::vector<uint8_t> group_cover(uint32_t fcnt, uint32_t cmd_id, uint32_t key_id
     return group_frame(fcnt, v, key_id, subnet, dst, burst_idx, burst_cnt);
 }
 
+// A group cover op with a common start: the copy is stamped (stamp_round, +0)
+// and the command starts `rounds_ahead` rounds after that stamp.
+std::vector<uint8_t> group_cover_start(uint32_t fcnt, uint32_t cmd_id, uint32_t stamp_round,
+                                       uint32_t rounds_ahead, uint32_t epoch_s = 0,
+                                       CovOperation operation = COV_OPERATION__CMD_OPEN,
+                                       bool position = false, float pos = 0.5f) {
+    LoraCoverOperation covop = LORA_COVER_OPERATION__INIT;
+    if (position) {
+        covop.covop_case = LORA_COVER_OPERATION__COVOP_POSITION;
+        covop.position   = pos;
+    } else {
+        covop.covop_case = LORA_COVER_OPERATION__COVOP_OPERATION;
+        covop.operation  = operation;
+    }
+    covop.cmd_id          = cmd_id;
+    covop.start_round     = (stamp_round + rounds_ahead) & 0xFFFFFFu;
+    covop.start_offset_us = 0;
+    covop.epoch_s         = epoch_s;
+    DownlinkView v;
+    v.cmd_case  = DL_OPERATION;
+    v.operation = &covop;
+    return group_frame(fcnt, v, kGroupKeyId, kSubnet, LoraInterface::broadcastAddressing, 0, 0,
+                       /*stamped=*/true, stamp_round, 0);
+}
+
 std::vector<uint8_t> unicast_cover(uint32_t fcnt, uint32_t cmd_id) {
     DlHdr hdr = group_unicast_hdr(fcnt);
     LoraCoverOperation covop = LORA_COVER_OPERATION__INIT;
@@ -8248,6 +8277,11 @@ struct RoomGroup : RealNodeFixture {
         blinds_syscmd_base_t c{};
         while (xQueueReceive(disp.rxCmdQueueNew, &c, 0) == pdTRUE) {}
     }
+    // A frame with its receive stamp (the default 0 is "unknown"), as on the radio.
+    void feedNow(std::vector<uint8_t> f) {
+        disp.onReceiveNew(f.data(), static_cast<int>(f.size()), esp_timer_get_time());
+    }
+    void joinHeld();
     // A session, then the group key installed at session FCNT 2.
     void joinGroup(uint32_t floor = 100) {
         useSession();
@@ -8581,4 +8615,149 @@ TEST_F(RoomGroup, AQueuedGroupAckIsNotSentOnceTheKeyIsGone) {
             ++acks_for_101;
     }
     EXPECT_EQ(acks_for_101, 0u) << "it would read as an ack of session FCNT 101";
+}
+
+// ---- the common start: a group command is HELD until its instant (section 15) ----
+// The node's clock reads 0 at the start of a test, and a frame arriving at 0 has
+// no receive stamp to derive its T0 from; move on first.
+void RoomGroup::joinHeld() {
+    proto_sim_timer_advance_us(10'000'000);
+    joinGroup();
+}
+
+TEST_F(RoomGroup, AGroupCommandWithAStartIsAckedAtOnceAndRunsOnlyAtItsInstant) {
+    joinHeld();
+    feedNow(group_cover_start(101, /*cmd_id=*/7, /*stamp_round=*/100, /*rounds_ahead=*/1));
+    EXPECT_EQ(moves(), 0u) << "held: no side effect at receipt";
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK, 101), 1u) << "acked when accepted";
+    EXPECT_TRUE(disp.groupHoldPending());
+    EXPECT_FALSE(disp.checkQueuesIdle()) << "deep sleep waits for a held start";
+    proto_sim_timer_advance_us(1'000'000);
+    proto_sim_timer_fire_all();
+    EXPECT_EQ(moves(), 0u) << "not yet";
+    proto_sim_timer_advance_us(700'000);
+    proto_sim_timer_fire_all();
+    EXPECT_EQ(moves(), 1u) << "runs at the instant, once";
+    proto_sim_timer_advance_us(5'000'000);
+    proto_sim_timer_fire_all();
+    EXPECT_EQ(moves(), 1u);
+}
+
+TEST_F(RoomGroup, ACopyAndTheUnicastFallbackOfAHeldCommandAreAckedNotRun) {
+    joinHeld();
+    feedNow(group_cover_start(101, 7, 100, 1));
+    drainTx(disp);
+    feedNow(group_cover_start(102, 7, 100, 1));   // same command, another frame
+    feed(unicast_cover(3, 7));
+    EXPECT_EQ(moves(), 0u);
+    proto_sim_timer_advance_us(1'700'000);
+    proto_sim_timer_fire_all();
+    EXPECT_EQ(moves(), 1u) << "the command ran once";
+}
+
+TEST_F(RoomGroup, ANewerUnicastCommandCancelsTheHold) {
+    joinHeld();
+    feedNow(group_cover_start(101, 7, 100, 1));
+    feed(unicast_cover(3, 8));
+    EXPECT_EQ(moves(), 1u) << "the unicast runs now";
+    drainMoves();
+    proto_sim_timer_advance_us(2'000'000);
+    proto_sim_timer_fire_all();
+    EXPECT_EQ(moves(), 0u) << "the held command was cancelled";
+    EXPECT_FALSE(disp.groupHoldPending());
+}
+
+TEST_F(RoomGroup, ALocalButtonCancelsTheHold) {
+    joinHeld();
+    feedNow(group_cover_start(101, 7, 100, 1));
+    disp.setMotorCommand(MOTCMD_STOP);
+    proto_sim_timer_advance_us(2'000'000);
+    proto_sim_timer_fire_all();
+    EXPECT_EQ(moves(), 0u);
+}
+
+TEST_F(RoomGroup, ALaterGroupCommandReplacesTheHold) {
+    joinHeld();
+    feedNow(group_cover_start(101, 7, 100, 1, 0, COV_OPERATION__CMD_OPEN));
+    feedNow(group_cover_start(102, 8, 100, 2, 0, COV_OPERATION__CMD_CLOSE));
+    proto_sim_timer_advance_us(1'700'000);
+    proto_sim_timer_fire_all();
+    EXPECT_EQ(moves(), 0u) << "the first instant passes without a move";
+    proto_sim_timer_advance_us(1'500'000);
+    proto_sim_timer_fire_all();
+    ASSERT_EQ(moves(), 1u);
+    blinds_syscmd_base_t c{};
+    ASSERT_EQ(xQueueReceive(disp.rxCmdQueueNew, &c, 0), pdTRUE);
+    EXPECT_TRUE(c == BlindsOpCmd::SYSCMD_CLOSE) << "the replacement ran";
+}
+
+TEST_F(RoomGroup, AStopIsNeverHeld) {
+    joinHeld();
+    feedNow(group_cover_start(101, 7, 100, 2, 0, COV_OPERATION__CMD_STOP));
+    EXPECT_EQ(moves(), 1u);
+}
+
+TEST_F(RoomGroup, AStartTooFarAheadIsRefusedAndTheGuardStaysPut) {
+    joinHeld();
+    feedNow(group_cover_start(101, 7, 100, /*rounds_ahead=*/5));   // 7.5 s: beyond the 5 s hold limit
+    EXPECT_EQ(moves(), 0u);
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 101), 1u);
+    EXPECT_FALSE(disp.groupHoldPending()) << "nothing is held";
+    feed(unicast_cover(3, 7));   // the fallback of the same command still runs
+    EXPECT_EQ(moves(), 1u);
+}
+
+TEST_F(RoomGroup, AStartLongPastIsRefusedAsAReplay) {
+    joinHeld();
+    proto_sim_timer_advance_us(20'000'000);
+    // the stamp says round 100, the start round 98: three seconds in the past
+    LoraCoverOperation covop = LORA_COVER_OPERATION__INIT;
+    covop.covop_case = LORA_COVER_OPERATION__COVOP_OPERATION;
+    covop.operation  = COV_OPERATION__CMD_OPEN;
+    covop.cmd_id = 7;
+    covop.start_round = 98;
+    DownlinkView v;
+    v.cmd_case = DL_OPERATION;
+    v.operation = &covop;
+    feedNow(group_frame(101, v, kGroupKeyId, kSubnet, LoraInterface::broadcastAddressing, 0, 0, true, 100, 0));
+    EXPECT_EQ(moves(), 0u);
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 101), 1u);
+}
+
+TEST_F(RoomGroup, AnInvalidHeldPositionIsRefusedAtAccept) {
+    joinHeld();
+    feedNow(group_cover_start(101, 7, 100, 1, 0, COV_OPERATION__CMD_OPEN, /*position=*/true, 1.5f));
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 101), 1u);
+    proto_sim_timer_advance_us(2'000'000);
+    proto_sim_timer_fire_all();
+    EXPECT_EQ(moves(), 0u);
+}
+
+TEST_F(RoomGroup, AHeldPositionSetsTheTargetOnlyAtItsInstant) {
+    joinHeld();
+    feedNow(group_cover_start(101, 7, 100, 1, 0, COV_OPERATION__CMD_OPEN, /*position=*/true, 0.25f));
+    EXPECT_EQ(moves(), 0u);
+    EXPECT_EQ(mot.target_position(), 0.0f) << "no side effect on the motor at receipt";
+    proto_sim_timer_advance_us(1'700'000);
+    proto_sim_timer_fire_all();
+    EXPECT_EQ(moves(), 1u);
+    EXPECT_EQ(mot.target_position(), 0.25f) << "the target is set at the instant";
+}
+
+TEST_F(RoomGroup, ANodeWithAWallClockRefusesAStaleFrameAndAcceptsAFreshOne) {
+    useSession();
+    auto ts = pack_timesync_op(/*msgid=*/10, /*epoch=*/1787000000ULL, /*utcoffset=*/7200);
+    feed(ts);
+    ASSERT_TRUE(CmdDispatcher::isClockValid());
+    feed(pack_group_key(3, 100));
+    drainTx(disp);
+    drainMoves();
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    feedNow(group_cover_start(101, 7, 100, 1, (uint32_t) tv.tv_sec + 60));
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 101), 1u) << "a minute off";
+    feedNow(group_cover_start(102, 7, 100, 1, 0));
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 102), 1u) << "no epoch at all";
+    feedNow(group_cover_start(103, 7, 100, 1, (uint32_t) tv.tv_sec));
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK, 103), 1u);
 }
