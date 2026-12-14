@@ -46,7 +46,7 @@ Accepted cost of A: a physically extracted node yields its room's key, so it can
 
 Key selection is explicit (`SUBNET` + AUTH value + `key_id` in the MAC input prefix), not by trial verification (the IRK analogy: BLE's IRK hides a changing private address; here addresses are cleartext). Trial verification stays a drop-in if the room structure is ever to be hidden.
 
-## 4. Simultaneous start (new in v2)
+## 4. Simultaneous start (new in v2; SUPERSEDED by section 15, which answers review F2/F3/F7/F8/F10)
 
 Delivering a frame to 6 nodes at different instants (a Mode B round places them across 1.5 s; Mode A nodes each hear a different burst copy) does not make blinds start together. The group cover body therefore carries a **common start time** and nodes hold the command until then.
 
@@ -195,3 +195,34 @@ Blockers: B1 single counter space in node admission (section 5 key space); B2 ac
 
 - **Still open in step 2:** the common start time (`start_round` and the burst-end delay) -- to be redesigned per the review, not built as sketched in section 4.
 
+## 15. Simultaneous start, redesign (proposal 2026-12-14, answers review F2, F3, F7, F8, F10; NOT built)
+
+**Principle.** Every member computes the same start instant from the frame it actually heard, using only the authenticated bytes of that frame. No node grid, no burst geometry, no stride, no placement precision is needed, so Mode A, Mode B and mixed rooms use one rule.
+
+**Wire (group `LoraCoverOperation` body, additive):**
+- `start_at` = (round u24, offset_us u32) in HUB-grid coordinates, the same coordinates as the per-copy STAMP; `0` = start on receipt ("immediate" in YAML, and always for STOP).
+- `epoch_s` u32 = the hub wall clock when the command was decided (F7).
+- `floor_fcnt` u32 for the unicast fallback op = the group counter at issue; a node discards group frames at or below it (D11). Defined now so step 4 has the field.
+
+**Node rule (inside `receiveGroup_`, from this frame's own header, never from `burstEndUs()`):**
+1. `start_local = T0(this copy) + gridDelta(start_at, this copy's STAMP)`. T0 is the SFD end of the copy (`LoraTiming.h`); the STAMP is covered by the group tag.
+2. `start_at - STAMP > kMaxHold` (5 s): refuse with a distinct ACK_ERROR, `cmd_id` guard NOT moved.
+3. `now - start_local <= kLateTolerance` (one round): start immediately. Later than that: refuse (the hub's fallback takes over; a very stale frame is also the replay signal).
+4. A node with a wall clock refuses `|epoch_s - own| > 5 s`; a node with a grid additionally uses the round check of section 8.
+5. Accept = ack + `cmd_id` guard set at accept; the copies and the fallback are then acked and not run.
+
+**Hub rule:** a copy that cannot be stamped (`grid_.started()` false) is never sent as a group frame. `start_at` is chosen after the last member's expected hearing: Mode A burst end plus the ack window (400 ms), or the last Mode B member's placed round plus one, whichever is later. Mixed rooms: burst first, B placements after, `start_at` after both; expect up to 3-4 s.
+
+**Hold on the node (F8):** the whole decoded op is held with NO side effect at receipt (no `setTargetPosition`). One `esp_timer` (us) per node, deadline in `nodeclock` time, re-armed after a re-anchor. A newer command cancels the hold (unicast or group, cover op or STOP); a STOP is never held; a local button or an auto-mode schedule move cancels it; a higher `cmd_id` group frame replaces it, a lower one is acked and not run; a relogin keeps it; deep sleep and the SLEEP sysop wait for a held start (bounded by `kMaxHold`).
+
+**Motor start (F3):** at `start_local - ~110 ms` the timer does the stop-if-reversing and the supply enable (the 100 ms supply settle becomes part of the lead); at `start_local` a pre-validated command goes straight to the motor task, which drives the GPIO edge before logging. "Start" is defined as the drive edge and measured on hardware. A member that must reverse (1 s stop fade) starts late; the hub does not compensate and reports it. Accepted limit, to be stated to the user: the spread is bounded by the motor path, expect tens of ms, not the clock.
+
+**F10:** stagger is decided by `burst_cnt > 1` of the authenticated header and uses `max(slot instant, now)`.
+**F11:** the first in-move telemetry publish is offset by `rank x 700 ms`.
+
+**Build order (each host-tested, mutation-checked):** (a) proto fields and golden vector; (b) node accept/refuse rule as a pure policy header (`GroupStart.h`: steps 1-4 with a table test); (c) the hold object with its cancel rules; (d) motor start path; (e) hub side with the coordinator (step 4).
+
+**Decisions needed from the user:**
+- D15: `kMaxHold` 5 s and `kLateTolerance` one round acceptable?
+- D16: a reversing member starting about 1 s late is accepted (no pre-stop on the whole room)?
+- D17: the hub wall clock for `epoch_s` comes from the TimeSync source already in use; a node without a wall clock relies on the stamp/round check only?
