@@ -1168,3 +1168,39 @@ TEST_F(SeamRoom, ARoomCommandIsHeldByTheRealNodeRunsAtItsStartAndItsAckReachesTh
     EXPECT_FALSE(rol.awaitingAck()) << "the node's real ack was matched by (key, FCNT)";
     EXPECT_TRUE(ghost.awaitingAck()) << "the silent member gets the ordinary op under the same cmd_id";
 }
+
+TEST_F(SeamRoom, TheFallbackTheHubSendsToANodeThatNeverHeardTheRoomFrameRunsItAndShutsTheGroupWindow) {
+    bringUpSession();
+    size_t from = radio.hub_to_node_frames().size();
+    P(rol).send_group_install_();
+    {
+        const auto install = radio.hub_to_node_frames();
+        for (size_t i = from; i < install.size(); ++i)
+            disp.onReceiveNew(const_cast<uint8_t *>(install[i].bytes.data()), (int) install[i].bytes.size(),
+                              esp_timer_get_time());
+    }
+    nodeToHub();
+    P(ghost).group_key_installed_ = P(rol).group_key_installed_;
+    while (uxQueueMessagesWaiting(disp.rxCmdQueueNew)) { blinds_syscmd_base_t c; xQueueReceive(disp.rxCmdQueueNew, &c, 0); }
+
+    const auto is = esphome::lora_tracker::GroupHubHost::hub().issue(
+        kRoom, esphome::lora_tracker::GroupCommand{false, 0.0f, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(is.result.status, esphome::lora_tracker::GroupCoordinator::Status::Sent);
+    ASSERT_EQ(disp.groupLink().windowMark(), 0u) << "precondition: the node heard none of the room's copies";
+
+    // The hub hears nothing and, after the grace, sends the ordinary op under the same cmd_id.
+    const size_t before = radio.hub_to_node_frames().size();
+    proto_sim_timer_advance_us(is.result.start_at_us - esp_timer_get_time() + 5'000'000);
+    esphome::lora_tracker::GroupHubHost::hub().tick();
+    ASSERT_TRUE(rol.awaitingAck());
+    const auto after = radio.hub_to_node_frames();
+    ASSERT_GT(after.size(), before);
+    for (size_t i = before; i < after.size(); ++i)
+        disp.onReceiveNew(const_cast<uint8_t *>(after[i].bytes.data()), (int) after[i].bytes.size(),
+                          esp_timer_get_time());
+    EXPECT_EQ(uxQueueMessagesWaiting(disp.rxCmdQueueNew), 1u) << "the node never ran it: the fallback does";
+    EXPECT_EQ(disp.groupLink().windowMark(), is.result.fcnt)
+        << "the fallback's floor is the group counter at issue: the jammed frames are now stale";
+    nodeToHub();
+    EXPECT_FALSE(rol.awaitingAck()) << "and the node's ack ended the fallback";
+}

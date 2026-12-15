@@ -8259,9 +8259,10 @@ std::vector<uint8_t> group_cover_start(uint32_t fcnt, uint32_t cmd_id, uint32_t 
                        /*stamped=*/true, stamp_round, 0);
 }
 
-std::vector<uint8_t> unicast_cover(uint32_t fcnt, uint32_t cmd_id) {
+std::vector<uint8_t> unicast_cover(uint32_t fcnt, uint32_t cmd_id, uint32_t floor_fcnt = 0) {
     DlHdr hdr = group_unicast_hdr(fcnt);
     LoraCoverOperation covop = LORA_COVER_OPERATION__INIT;
+    covop.floor_fcnt = floor_fcnt;
     covop.covop_case = LORA_COVER_OPERATION__COVOP_OPERATION;
     covop.operation  = COV_OPERATION__CMD_OPEN;
     covop.cmd_id     = cmd_id;
@@ -8590,6 +8591,35 @@ TEST_F(RoomGroup, ARefusedGroupCommandStaggersNothing) {
     joinGroup();
     feed(group_cover(101, /*cmd_id=*/0));   // no identity: refused
     EXPECT_TRUE(mot.stagger_ranks_.empty());
+}
+
+// D11: the unicast fallback's counter floor shuts the group window behind it.
+TEST_F(RoomGroup, TheFallbacksFloorRefusesAJammedGroupFrameThatIsReplayedLater) {
+    joinGroup();   // floor 100
+    feed(unicast_cover(3, /*cmd_id=*/5, /*floor_fcnt=*/130));
+    drainMoves();
+    drainTx(disp);
+    EXPECT_EQ(disp.groupLink().windowMark(), 130u);
+    feed(group_cover(125, /*cmd_id=*/9));   // a frame the hub issued before the fallback
+    EXPECT_EQ(moves(), 0u) << "at or below the floor: not run";
+    feed(group_cover(131, /*cmd_id=*/9));
+    EXPECT_EQ(moves(), 1u) << "a later one still runs";
+}
+
+TEST_F(RoomGroup, TheFloorOnlyRisesAndNeedsAHeldKey) {
+    joinGroup();
+    feed(unicast_cover(3, /*cmd_id=*/5, /*floor_fcnt=*/130));
+    feed(unicast_cover(4, /*cmd_id=*/6, /*floor_fcnt=*/110));
+    EXPECT_EQ(disp.groupLink().windowMark(), 130u) << "never lowered";
+    feed(unicast_cover(5, /*cmd_id=*/7, /*floor_fcnt=*/0));
+    EXPECT_EQ(disp.groupLink().windowMark(), 130u) << "0 means no floor stated";
+}
+
+TEST_F(RoomGroup, AFloorAloneDoesNotCreateAGroupWindowWithoutAKey) {
+    useSession();
+    feed(unicast_cover(3, /*cmd_id=*/5, /*floor_fcnt=*/130));
+    EXPECT_FALSE(disp.groupLink().holds());
+    EXPECT_EQ(disp.groupLink().windowMark(), 0u);
 }
 
 TEST(GroupStagger, ASlottedReplySkipsTheRandomBackoffOnlyWhileTheSlotIsRecent) {
