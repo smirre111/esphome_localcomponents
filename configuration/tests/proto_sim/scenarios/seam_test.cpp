@@ -27,6 +27,7 @@
 #include "esphome/components/lora_client/lora_client.h"
 #include "esphome/components/lora_tracker/lora_tracker.h"
 #include "esphome/components/homeassistant/time/homeassistant_time.h"
+#include "esphome/components/lora_client/GroupHubHost.h"
 
 #include "CmdDispatcher.h"
 #include "CmdDispatcherTestPeer.h"   // review N19: private members via the peer
@@ -36,6 +37,7 @@
 
 #include "blinds.pb-c.h"
 #include "TimedGrid.h"
+#include "MacWire.h"
 #include "LoraTiming.h"
 #include "ClassAWindows.h"
 #include "GridState.h"
@@ -1043,4 +1045,126 @@ TEST_F(Seam, ARealMacPingReachesANodeThatHoldsASession) {
     EXPECT_EQ(disp.macCounters().ping_rx, 1u)
         << "a node that holds a session must still hear the hub's MAC ping";
     EXPECT_EQ(disp.macCounters().echo_tx, 1u) << "and answer it from MAC-0";
+}
+
+// ---------------------------------------------------------------------------
+// ROOM GROUPS across the seam: the group frames the hub's coordinator really builds
+// are verified, held and run by the real node, and the node's real ack finds its
+// way back to the coordinator. Room 5 = this node (rank 0) and a second hub-side
+// member with no node behind it (it never answers).
+// ---------------------------------------------------------------------------
+namespace {
+constexpr uint8_t kRoom = 5;
+constexpr uint8_t kGhostAddr = 19;
+}
+
+// The listener's room-key members, reached the way the other probes do.
+struct RoomClient : LORAClient {
+    using esphome::lora_tracker::LORAListener::send_group_install_;
+    using esphome::lora_tracker::LORAListener::group_key_installed_;
+};
+static RoomClient &P(LORAClient &c) { return static_cast<RoomClient &>(c); }
+
+struct SeamRoom : Seam {
+    LORAClient ghost;
+
+    void SetUp() override {
+        Seam::SetUp();
+        ghost.set_name("ghost");
+        ghost.set_short_address(kGhostAddr);
+        ghost.set_subnet_address(kSubnet);
+        ghost.set_sleep_duration(21600);
+        ghost.set_address(0x0011223355ULL);
+        ghost.set_time(&ha_time);
+        tracker.register_client(&ghost);
+        ghost.registered_ = true;
+        ghost.mark_session_confirmed_for_test();
+        tracker.startGrid();
+        tracker.set_expand_bursts(true);
+        tracker.set_stamp_copies(true);
+        esphome::lora_tracker::GroupHubHost::hub().clearForTest();
+        esphome::lora_tracker::groupbook::GroupKeyBook::hub().clearForTest();
+        ASSERT_EQ(esphome::lora_tracker::groupbook::GroupKeyBook::hub().declare(kRoom, {kAddr, kGhostAddr}),
+                  esphome::lora_tracker::groupbook::Declare::Ok);
+        proto_sim_timer_advance_us(10'000'000);
+    }
+    void TearDown() override {
+        esphome::lora_tracker::groupbook::GroupKeyBook::hub().clearForTest();
+        mac2::LinkSecurity::hub().removeGroupKey(kRoom);
+        Seam::TearDown();
+    }
+
+    // The node's queued uplinks, delivered to the hub as the radio would.
+    void nodeToHub() {
+        while (disp.runOneTxCommand()) {}
+        for (auto &frame : lif.drain_tx_queue())
+            rol.set_response(frame.data(), frame.size());
+    }
+};
+
+TEST_F(SeamRoom, TheHubsRoomKeyInstallIsAdoptedByTheRealNodeAndAckedBack) {
+    bringUpSession();
+    const size_t from = radio.hub_to_node_frames().size();
+    P(rol).send_group_install_();
+    const auto &fr = radio.hub_to_node_frames();
+    ASSERT_GT(fr.size(), from) << "the hub sent the install";
+    for (size_t i = from; i < fr.size(); ++i)
+        disp.onReceiveNew(const_cast<uint8_t *>(fr[i].bytes.data()), (int) fr[i].bytes.size(), esp_timer_get_time());
+    const uint32_t key_id = esphome::lora_tracker::groupbook::GroupKeyBook::hub().keyIdOf(kAddr);
+    EXPECT_EQ(disp.groupLink().keyId(), key_id) << "the real node adopted the hub's key";
+    EXPECT_EQ(disp.groupLink().groupId(), kRoom);
+    EXPECT_EQ(disp.groupLink().rank(), 0u);
+    EXPECT_EQ(disp.groupLink().size(), 2u);
+    nodeToHub();
+    EXPECT_EQ(P(rol).group_key_installed_, key_id) << "the node's ack reached the hub";
+}
+
+TEST_F(SeamRoom, ARoomCommandIsHeldByTheRealNodeRunsAtItsStartAndItsAckReachesTheCoordinator) {
+    bringUpSession();
+    size_t from = radio.hub_to_node_frames().size();
+    P(rol).send_group_install_();
+    const auto install = radio.hub_to_node_frames();   // by value: never hold a reference into it
+    for (size_t i = from; i < install.size(); ++i)
+        disp.onReceiveNew(const_cast<uint8_t *>(install[i].bytes.data()), (int) install[i].bytes.size(),
+                          esp_timer_get_time());
+    nodeToHub();
+    ASSERT_NE(P(rol).group_key_installed_, 0u);
+    P(ghost).group_key_installed_ = P(rol).group_key_installed_;   // the ghost "has" the key: a burst member
+    while (uxQueueMessagesWaiting(disp.rxCmdQueueNew)) { blinds_syscmd_base_t c; xQueueReceive(disp.rxCmdQueueNew, &c, 0); }
+
+    from = radio.hub_to_node_frames().size();
+    const auto is = esphome::lora_tracker::GroupHubHost::hub().issue(
+        kRoom, esphome::lora_tracker::GroupCommand{false, 0.0f, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(is.result.status, esphome::lora_tracker::GroupCoordinator::Status::Sent);
+    ASSERT_FALSE(is.fell_back);
+    const auto frames = radio.hub_to_node_frames();
+    ASSERT_GE(frames.size() - from, 17u) << "one burst of 17 copies for the burst members";
+
+    // The node hears one copy (the first) as the radio would.
+    const auto &first = frames[from];
+    {
+        macwire::WireHdr h;
+        size_t off = 0, blen = 0;
+        ASSERT_TRUE(macwire::decode(first.bytes.data(), first.bytes.size(), &h, &off, &blen));
+        EXPECT_TRUE(h.group());
+        EXPECT_TRUE(h.stamped()) << "each copy declares its own fire instant on the hub grid";
+        EXPECT_EQ(h.subnet, kRoom);
+    }
+    disp.onReceiveNew(const_cast<uint8_t *>(first.bytes.data()), (int) first.bytes.size(), esp_timer_get_time());
+    EXPECT_EQ(uxQueueMessagesWaiting(disp.rxCmdQueueNew), 0u) << "held: the start is in the future";
+    EXPECT_TRUE(disp.groupHoldPending()) << "the real node accepted the hub's start and armed its hold";
+
+    // Its group ack goes back to the hub and the coordinator counts it.
+    nodeToHub();
+
+    // The start comes: the node runs the command.
+    proto_sim_timer_advance_us(is.result.start_at_us - esp_timer_get_time() + 50'000);
+    proto_sim_timer_fire_all();
+    EXPECT_EQ(uxQueueMessagesWaiting(disp.rxCmdQueueNew), 1u) << "the held command ran at its start";
+
+    // After the grace: the member that answered gets no fallback, the ghost (no node) does.
+    proto_sim_timer_advance_us(5'000'000);
+    esphome::lora_tracker::GroupHubHost::hub().tick();
+    EXPECT_FALSE(rol.awaitingAck()) << "the node's real ack was matched by (key, FCNT)";
+    EXPECT_TRUE(ghost.awaitingAck()) << "the silent member gets the ordinary op under the same cmd_id";
 }

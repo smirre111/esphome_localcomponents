@@ -128,6 +128,13 @@ bool LORATracker::send(uint8_t* data, size_t len, const TxPolicy& policy) {
         if (fr.ok()) {
             fr.setBurst(n, policy.on_mark && policy.earliest_us > 0);
             fr.setIndex(i);
+            if (stamp_copies && grid_started_) {
+                const int64_t at  = esp_timer_get_time() + (int64_t) i * 88'000;
+                const int64_t rel = at - grid_anchor_us_;
+                if (rel >= 0)
+                    fr.setFireStamp(true, (uint32_t) (rel / timedgrid::kRoundUs),
+                                    (uint32_t) (rel % timedgrid::kRoundUs));
+            }
             uint64_t binding = policy.seal_binding;
             if (fr.encrypted() && !fr.seal(policy.sealer, &binding))
                 continue;   // drop this copy, matching production's skip_copy

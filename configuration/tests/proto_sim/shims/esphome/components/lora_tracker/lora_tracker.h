@@ -194,6 +194,11 @@ public:
     // tests that care about duplicate ADMISSION.
     void set_expand_bursts(bool v) { expand_bursts = v; }
     bool expand_bursts{false};
+    // OPT-IN (seam tests that need a node to anchor a start on a copy): stamp every
+    // copy with its own fire instant on the grid, now + index x 88 ms, relative to
+    // the grid anchor, as the real tracker's stampCopy_ does. Off: unstamped.
+    void set_stamp_copies(bool v) { stamp_copies = v; }
+    bool stamp_copies{false};
     int  default_copies{17};
 
     void register_client(LORAClient* client);
