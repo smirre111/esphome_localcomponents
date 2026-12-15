@@ -1047,7 +1047,7 @@ namespace esphome
         // in between is classified as a group frame the node silently drops (I-3).
         this->group_key_installed_ = 0;
         if (groupinstall::wantInstall(groupbook::GroupKeyBook::hub().keyIdOf(this->short_address_),
-                                      0, this->group_install_refused_, true))
+                                      0, this->group_install_refused_, this->auto_mode_, true))
           this->schedule_group_install_(1800);
 
         // D1: give a node its grid back on every confirmed session.

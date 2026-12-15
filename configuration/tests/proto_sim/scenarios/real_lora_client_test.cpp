@@ -12852,6 +12852,7 @@ struct GroupKeyProbe : LORAClient {
     using esphome::lora_tracker::LORAListener::handle_command_ack_;
     using esphome::lora_tracker::LORAListener::group_install_refused_;
     using esphome::lora_tracker::LORAListener::group_key_installed_;
+    using esphome::lora_tracker::LORAListener::group_install_backoff_until_ms_;
     using esphome::lora_tracker::LORAListener::session_on_login_acknowledged;
 };
 GroupKeyProbe &GKP(LORAClient &c) { return static_cast<GroupKeyProbe &>(c); }
@@ -12981,6 +12982,38 @@ TEST(GroupKeyInstall, ABeaconNamingAnotherKeyInstallsAgainAndTheRightKeyDoesNot)
     groupBeacon(f.rol, 0, 10200);                          // woke from deep sleep: key gone
     f.clock.tick(2200);
     EXPECT_TRUE(groupInstallInFlight(f.rol)) << "the wake report is how the hub learns it";
+}
+
+// Review P3: an auto-mode node loses the key at every deep sleep, so each wake would
+// re-install it and stay awake 2-3 s longer for a key it never uses.
+TEST(GroupKeyInstall, AnAutoModeNodeIsNotGivenTheKeyOnAWake) {
+    RoomBook room;
+    MsgidGuardFixture f;
+    f.clock.tick(2200);
+    GKP(f.rol).handle_command_ack_(f.rol.dlv_slot_for_test(esphome::lora_tracker::CH_GROUP).last_fcnt);
+    ASSERT_FALSE(groupInstallInFlight(f.rol));
+    f.rol.set_auto_mode_default(true);
+    groupBeacon(f.rol, 0, 10200);
+    f.clock.tick(2200);
+    EXPECT_FALSE(groupInstallInFlight(f.rol));
+}
+
+// Review P3: after an install ran out of retries a weak-link node is not asked again at
+// every beacon; the back-off ends on its own.
+TEST(GroupKeyInstall, AFailedInstallBacksOffBeforeTheNextBeaconAsksAgain) {
+    RoomBook room;
+    MsgidGuardFixture f;
+    f.clock.tick(2200);
+    GKP(f.rol).handle_command_ack_(f.rol.dlv_slot_for_test(esphome::lora_tracker::CH_GROUP).last_fcnt);
+    ASSERT_FALSE(groupInstallInFlight(f.rol));
+    GKP(f.rol).group_install_backoff_until_ms_ = 1000;   // millis() is 0 in the sim
+    groupBeacon(f.rol, 0, 10200);
+    f.clock.tick(2200);
+    EXPECT_FALSE(groupInstallInFlight(f.rol)) << "backing off";
+    GKP(f.rol).group_install_backoff_until_ms_ = 0;
+    groupBeacon(f.rol, 0, 10200);
+    f.clock.tick(2200);
+    EXPECT_TRUE(groupInstallInFlight(f.rol)) << "over";
 }
 
 TEST(GroupKeyInstall, ANodeThatRefusesTheCaseIsNotAskedAgainUntilItsFirmwareChanges) {

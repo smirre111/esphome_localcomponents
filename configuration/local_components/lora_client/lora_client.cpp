@@ -1476,7 +1476,14 @@ static const char *s_wake_reason_name(int r)
         this->group_install_refused_ = false;
       this->group_key_installed_ = b->groupkeyid;
       const uint32_t book_id = groupbook::GroupKeyBook::hub().keyIdOf(this->short_address_);
-      if (groupinstall::wantInstall(book_id, b->groupkeyid, this->group_install_refused_, false))
+      // A node whose last install ran out of retries is not asked again at every
+      // beacon: a weak link would repeat the whole ladder (3 x 5 s of airtime) each
+      // time (review P3).
+      const bool backing_off = this->group_install_backoff_until_ms_ != 0 &&
+                               (int32_t) (this->group_install_backoff_until_ms_ - millis()) > 0;
+      if (!backing_off &&
+          groupinstall::wantInstall(book_id, b->groupkeyid, this->group_install_refused_,
+                                    this->auto_mode_, false))
         this->schedule_group_install_(1500);
     }
 
@@ -1522,11 +1529,13 @@ static const char *s_wake_reason_name(int r)
       };
       req.on_delivered = [this, key_id = probe.key_id](const DeliveryConfirm &) {
         this->group_key_installed_ = key_id;
+        this->group_install_backoff_until_ms_ = 0;
         ESP_LOGI(TAG, "[%s] Room key acknowledged (key %08x)", this->get_name().c_str(),
                  (unsigned) key_id);
         return true;
       };
       req.on_fail = [this]() {
+        this->group_install_backoff_until_ms_ = millis() + kGroupInstallBackoffMs;
         ESP_LOGW(TAG, "[%s] Room key not acknowledged after its retries: no group fast path "
                       "until the next login or beacon", this->get_name().c_str());
       };

@@ -1466,6 +1466,9 @@ namespace esphome
       bool     group_install_refused_{false};   // the node answered ACK_ERROR: no such case
       uint32_t group_refused_fw_{0};            // the firmware that said so
       uint32_t group_key_installed_{0};         // key id the node acked; 0 = none
+      uint32_t group_install_backoff_until_ms_{0};   // no beacon-driven install before this
+      static constexpr uint32_t kGroupInstallBackoffMs = 15u * 60u * 1000u;
+
       // Every listener with a tracker, so a room's members are found by address. Inline
       // (set_parent is, and the tracker's own host tests instantiate it without this
       // component's .cpp files). A hub has a handful; a host test builds and drops many.
