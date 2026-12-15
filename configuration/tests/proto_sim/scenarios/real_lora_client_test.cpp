@@ -12852,6 +12852,7 @@ struct GroupKeyProbe : LORAClient {
     using esphome::lora_tracker::LORAListener::handle_command_ack_;
     using esphome::lora_tracker::LORAListener::group_install_refused_;
     using esphome::lora_tracker::LORAListener::group_key_installed_;
+    using esphome::lora_tracker::LORAListener::session_on_login_acknowledged;
 };
 GroupKeyProbe &GKP(LORAClient &c) { return static_cast<GroupKeyProbe &>(c); }
 // A book with one room, 18 (the fixture's node) at rank 1 behind node 17.
@@ -12916,6 +12917,20 @@ TEST(GroupKeyBookTest, DeclareChecksAndWhatAMemberIsTold) {
     book.clearForTest();
 }
 
+// Review I-9: declare() runs at setup, before WiFi is up and esp_random() is only
+// pseudo-random, so the key is minted on first use instead.
+TEST(GroupKeyBookMint, TheKeyIsMintedOnFirstUseNotAtDeclare) {
+    auto &book = GroupKeyBook::hub();
+    book.clearForTest();
+    ASSERT_EQ(book.declare(3, {5, 6}), esphome::lora_tracker::groupbook::Declare::Ok);
+    EXPECT_FALSE(book.keyMinted(3));
+    const uint32_t id = book.keyIdOf(5);
+    EXPECT_NE(id, 0u);
+    EXPECT_TRUE(book.keyMinted(3));
+    EXPECT_EQ(book.keyIdOf(6), id) << "one key for the room, minted once";
+    book.clearForTest();
+}
+
 TEST(GroupKeyInstall, IsSentAfterEveryLoginAndAckedOnItsOwnChannel) {
     RoomBook room;
     MsgidGuardFixture f;                                   // node 18; the login is done
@@ -12928,6 +12943,16 @@ TEST(GroupKeyInstall, IsSentAfterEveryLoginAndAckedOnItsOwnChannel) {
     GKP(f.rol).handle_command_ack_(s.last_fcnt);
     EXPECT_FALSE(groupInstallInFlight(f.rol));
     EXPECT_EQ(GKP(f.rol).group_key_installed_, GroupKeyBook::hub().keyIdOf(18));
+}
+
+// Review I-3: a login drops the node's key, so the hub's belief that it holds one must
+// go with it -- or every room command until the install is acked is dropped silently.
+TEST(GroupKeyInstall, ALoginEndsTheHubsBeliefThatTheNodeHoldsTheKey) {
+    RoomBook room;
+    MsgidGuardFixture f;
+    GKP(f.rol).group_key_installed_ = GroupKeyBook::hub().keyIdOf(18);
+    GKP(f.rol).session_on_login_acknowledged();
+    EXPECT_EQ(GKP(f.rol).group_key_installed_, 0u);
 }
 
 TEST(GroupKeyInstall, NothingForANodeInNoRoom) {

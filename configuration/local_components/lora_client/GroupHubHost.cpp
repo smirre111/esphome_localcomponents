@@ -198,8 +198,8 @@ namespace esphome
           if (LORAListener *l = LORAListener::by_address(m.addr))
             l->group_purge_cover_op(r.cmd_id);
         if (!m.queued && m.disp != groupplan::Disp::Asleep && m.disp != groupplan::Disp::NoSession)
-          ESP_LOGW(kGroupTag, "room %u: node %u not queued (%d)", (unsigned) group_id,
-                   (unsigned) m.addr, (int) m.disp);
+          ESP_LOGW(kGroupTag, "room %u: node %u not queued (%d); ordinary op %s", (unsigned) group_id,
+                   (unsigned) m.addr, (int) m.disp, m.fell_back ? "sent instead" : "NOT sent");
       }
       ESP_LOGI(kGroupTag,
                "room %u cmd %u fcnt %u: burst %u, placed %u, ordinary op %u, not reached %u; start in %lld ms",

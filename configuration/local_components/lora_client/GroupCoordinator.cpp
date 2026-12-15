@@ -223,7 +223,18 @@ namespace esphome
       {
         p.members[i].addr = addrs[i];
         const bool framed = plan.disp[i] == groupplan::Disp::Burst || plan.disp[i] == groupplan::Disp::Placed;
-        p.members[i].expected = framed && r.members[i].queued;
+        p.members[i].expected = framed;
+        if (framed && !r.members[i].queued)
+        {
+          // The pool or queue refused the frame (review I-2): nothing is on the air for
+          // this member, so no ack will come and none is awaited. Give it the ordinary
+          // op now (same cmd_id, so it can never run twice) rather than lose the command.
+          const bool fb = this->host_.sendFallback(addrs[i], cmd, r.cmd_id, r.fcnt);
+          r.members[i].fell_back          = fb;
+          p.members[i].fallback           = fb;
+          p.members[i].fallback_skipped   = !fb;
+          p.members[i].expected           = false;   // nothing to wait for either way
+        }
         if (plan.disp[i] == groupplan::Disp::Placed && r.members[i].queued)
           ack_due = std::max(ack_due, r.members[i].t0_us + in.placed_air_us + in.placed_reply_us);
       }

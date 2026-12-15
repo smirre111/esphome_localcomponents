@@ -1042,7 +1042,10 @@ namespace esphome
         this->set_timeout("timesync_push", 750, [this]() { this->send_timesync(); });
 
         // Every LOGIN says "the hub rebooted" (review F5), so the node has dropped
-        // its room key: install it again, after the TimeSync.
+        // its room key: install it again, after the TimeSync. Until the node acks
+        // that install the hub must not believe it holds one, or every room command
+        // in between is classified as a group frame the node silently drops (I-3).
+        this->group_key_installed_ = 0;
         if (groupinstall::wantInstall(groupbook::GroupKeyBook::hub().keyIdOf(this->short_address_),
                                       0, this->group_install_refused_, true))
           this->schedule_group_install_(1800);

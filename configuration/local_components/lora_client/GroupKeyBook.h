@@ -91,7 +91,8 @@ namespace esphome
           Group g;
           g.group_id = group_id;
           g.members  = members;
-          this->mint_(&g);
+          // The key is NOT minted here: declare() runs at setup, before WiFi is up, when
+          // esp_random() is only pseudo-random (review I-9). First use mints it.
           this->groups_.push_back(g);
           return Declare::Ok;
         }
@@ -103,6 +104,7 @@ namespace esphome
           const Group *g = this->groupOf_(node);
           if (g == nullptr)
             return false;
+          this->ensureKey_(g);
           *out            = Install{};
           out->group_id   = g->group_id;
           out->key_id     = g->key_id;
@@ -124,6 +126,7 @@ namespace esphome
           {
             if (g.group_id != group_id)
               continue;
+            this->ensureKey_(&g);
             if (members != nullptr)
               *members = g.members;
             if (in != nullptr)
@@ -145,7 +148,20 @@ namespace esphome
         {
           std::lock_guard<std::mutex> lk(this->mutex_);
           const Group *g = this->groupOf_(node);
-          return g != nullptr ? g->key_id : 0u;
+          if (g == nullptr)
+            return 0u;
+          this->ensureKey_(g);
+          return g->key_id;
+        }
+
+        // Has the room's key been minted yet (for the test of review I-9)?
+        bool keyMinted(uint8_t group_id) const
+        {
+          std::lock_guard<std::mutex> lk(this->mutex_);
+          for (const auto &g : this->groups_)
+            if (g.group_id == group_id)
+              return g.key_id != 0;
+          return false;
         }
 
         // The next group FCNT of a room (never 0); 0 for an unknown room or when the
@@ -154,7 +170,10 @@ namespace esphome
         {
           std::lock_guard<std::mutex> lk(this->mutex_);
           Group *g = this->find_(group_id);
-          if (g == nullptr || g->last_fcnt >= kFcntLimit)
+          if (g == nullptr)
+            return 0;
+          this->ensureKey_(g);
+          if (g->last_fcnt >= kFcntLimit)
             return 0;
           return ++g->last_fcnt;
         }
@@ -195,6 +214,13 @@ namespace esphome
           std::vector<uint8_t> members;
         };
 
+        // Mint on first use, under the lock the caller holds.
+        void ensureKey_(const Group *g) const
+        {
+          if (g->key_id == 0)
+            mint_(const_cast<Group *>(g));  // groups_ is mutable and not const
+        }
+
         static void mint_(Group *g)
         {
           uint32_t id = 0;
@@ -227,7 +253,7 @@ namespace esphome
         }
 
         mutable std::mutex mutex_;
-        std::vector<Group> groups_;
+        mutable std::vector<Group> groups_;   // mutable: the key is minted on first use
       };
     }  // namespace groupbook
   }    // namespace lora_tracker

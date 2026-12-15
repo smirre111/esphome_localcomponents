@@ -503,11 +503,30 @@ TEST_F(Rig, OnlyMembersTheGroupFrameWasQueuedForCanBeRetried) {
     EXPECT_TRUE(coord.tick(r.start_at_us + 100'000'000).empty());
 }
 
-TEST_F(Rig, AFrameTheHostRefusedToQueueIsNotWaitedFor) {
+// Review I-2: a frame the pool or queue refused is on nobody's air, so no ack and no
+// timed fallback can ever follow. The member gets the ordinary op AT ONCE, under the
+// same cmd_id; the room command is not lost.
+TEST_F(Rig, AFrameTheHostRefusedToQueueGoesToTheMembersAsOrdinaryOpsAtOnce) {
     host.accept = false;
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
-    EXPECT_TRUE(coord.tick(fallbackDue(r) + 1).empty()) << "it never went out, and was reported not queued";
+    ASSERT_EQ(host.fallbacks.size(), 2u) << "both members, without waiting";
+    for (const auto &f : host.fallbacks) {
+        EXPECT_EQ(f.cmd_id, r.cmd_id);
+        EXPECT_EQ(f.floor, r.fcnt);
+        EXPECT_EQ(f.cmd.operation, COV_OPERATION__CMD_OPEN);
+    }
+    for (const auto &m : r.members) EXPECT_TRUE(m.fell_back);
+    EXPECT_TRUE(coord.tick(fallbackDue(r) + 1).empty()) << "and not a second time on the timer";
+    EXPECT_EQ(host.fallbacks.size(), 2u);
+}
+
+TEST_F(Rig, AMemberWhoseOrdinaryOpIsAlsoDeclinedIsReportedNotSent) {
+    host.accept = false;
+    host.fallback_ok = false;
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    for (const auto &m : r.members) EXPECT_FALSE(m.fell_back);
+    EXPECT_TRUE(coord.pending(kRoom)->members[0].fallback_skipped);
 }
 
 TEST_F(Rig, AFallbackTheHostDeclinesIsReportedAsSkipped) {

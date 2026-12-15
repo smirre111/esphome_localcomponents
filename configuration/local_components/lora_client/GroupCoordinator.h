@@ -122,6 +122,7 @@ namespace esphome
         uint8_t        addr{0};
         groupplan::Disp disp{groupplan::Disp::Asleep};
         bool           queued{false};   // the host took the frame / op
+        bool           fell_back{false};   // a framed member the pool refused: ordinary op sent at once
         int64_t        t0_us{0};        // a placed copy's mark
       };
 
