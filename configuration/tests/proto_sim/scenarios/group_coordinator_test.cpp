@@ -1,0 +1,405 @@
+// GroupCoordinator (concept sections 7 and 15): one room command from decision to
+// the host's radio calls. The host here is a recorder with a grid anchored at 0, so
+// what the coordinator decided can be read back from the frames it handed over and
+// decoded exactly as a node would.
+
+#include "esphome/components/lora_client/GroupCoordinator.h"
+#include "esphome/components/lora_client/CmdIdSource.h"
+
+#include "blinds.pb-c.h"
+#include "MacWire.h"
+#include "TimedGrid.h"
+#include "sim/crypto.h"
+
+#include <psa/crypto.h>
+
+#include <gtest/gtest.h>
+
+#include <map>
+#include <vector>
+
+using namespace esphome::lora_tracker;
+using esphome::lora_tracker::groupbook::GroupKeyBook;
+using groupplan::Disp;
+using groupplan::Refuse;
+
+namespace {
+constexpr int64_t kNow = 10'000'000;
+constexpr uint8_t kRoom = 3;
+
+struct Sent {
+    enum Kind { Burst, Placed, Unicast } kind;
+    uint8_t member{0};
+    std::vector<uint8_t> bytes;
+    int64_t t0{0};
+    uint32_t skey{0}, gen{0};
+    mac2::FrameSeal seal;
+    GroupCommand cmd;
+};
+
+struct FakeHost : GroupHost {
+    std::map<uint8_t, MemberView> members;
+    bool grid{true};
+    bool clock{true};
+    uint32_t epoch{1'797'000'000};
+    int64_t now{kNow};
+    std::vector<Sent> sent;
+    bool accept{true};
+    size_t priced_len{0};   // the length the coordinator priced the airtime with
+
+    bool member(uint8_t a, MemberView *o) override {
+        auto it = members.find(a);
+        if (it == members.end()) return false;
+        *o = it->second;
+        return true;
+    }
+    bool gridStarted() override { return grid; }
+    int64_t nowUs() override { return now; }
+    bool wallClock(uint32_t *e) override { *e = epoch; return clock; }
+    bool gridStamp(int64_t t, uint32_t *r, uint32_t *o) override {
+        if (!grid || t < 0) return false;
+        *r = (uint32_t) (t / timedgrid::kRoundUs);
+        *o = (uint32_t) (t % timedgrid::kRoundUs);
+        return true;
+    }
+    int64_t burstStartUs() override { return now + 20'000; }
+    int64_t burstAirEndUs(int64_t start, size_t len) override {
+        priced_len = len; return start + 16 * 88'000 + 70'000; }
+    int64_t placedAirUs(size_t) override { return 70'000; }
+    int64_t replyWindowUs() override { return 400'000; }
+    int64_t nextClearT0(uint8_t slot, int64_t nb, size_t) override {
+        const int64_t base = (int64_t) slot * timedgrid::kSlotPitchUs;
+        if (nb <= base) return base;
+        const int64_t k = (nb - base + timedgrid::kRoundUs - 1) / timedgrid::kRoundUs;
+        return base + k * timedgrid::kRoundUs;
+    }
+    bool sendBurst(const uint8_t *f, size_t n, uint32_t sk, uint32_t g, const mac2::FrameSeal &s) override {
+        Sent x; x.kind = Sent::Burst; x.bytes.assign(f, f + n); x.skey = sk; x.gen = g; x.seal = s;
+        sent.push_back(x);
+        return accept;
+    }
+    bool sendPlaced(uint8_t m, const uint8_t *f, size_t n, int64_t t0, uint32_t sk, uint32_t g,
+                    const mac2::FrameSeal &s) override {
+        Sent x; x.kind = Sent::Placed; x.member = m; x.bytes.assign(f, f + n); x.t0 = t0;
+        x.skey = sk; x.gen = g; x.seal = s;
+        sent.push_back(x);
+        return accept;
+    }
+    bool sendUnicast(uint8_t m, const GroupCommand &c) override {
+        Sent x; x.kind = Sent::Unicast; x.member = m; x.cmd = c;
+        sent.push_back(x);
+        return accept;
+    }
+    int count(Sent::Kind k) const {
+        int n = 0;
+        for (const auto &s : sent) n += s.kind == k;
+        return n;
+    }
+};
+
+struct Decoded {
+    macwire::WireHdr hdr;
+    LoraCoverOperation op{};
+    bool ok{false};
+    uint8_t tag[8];
+    uint8_t want_tag[8];
+};
+
+Decoded decode(const std::vector<uint8_t> &frame, const groupbook::Install &key) {
+    Decoded d;
+    size_t off = 0, blen = 0;
+    if (!macwire::decode(frame.data(), frame.size(), &d.hdr, &off, &blen)) return d;
+    HubAppPdu *pdu = hub_app_pdu__unpack(nullptr, blen, frame.data() + off);
+    if (pdu == nullptr || pdu->pdu_case != HUB_APP_PDU__PDU_OPERATION) return d;
+    d.op = *pdu->operation;   // plain scalars only are read afterwards
+    hub_app_pdu__free_unpacked(pdu, nullptr);
+    memcpy(d.tag, frame.data() + frame.size() - 8, 8);
+    proto_sim::v1_tag(key.key, true, key.key_id, frame.data(), frame.size() - 8, d.want_tag);
+    d.ok = true;
+    return d;
+}
+
+GroupHost::MemberView mode_a() {
+    GroupHost::MemberView v;
+    v.awake = v.session_ok = true;
+    v.key_installed = GroupKeyBook::hub().keyIdOf(17);
+    return v;
+}
+GroupHost::MemberView mode_b(uint8_t slot) {
+    GroupHost::MemberView v = mode_a();
+    v.placeable = true;
+    v.slot = slot;
+    return v;
+}
+
+struct Rig : ::testing::Test {
+    FakeHost host;
+    GroupCoordinator coord{host, 0x01};
+    groupbook::Install key;
+    void SetUp() override {
+        ASSERT_EQ(psa_crypto_init(), PSA_SUCCESS);
+        GroupKeyBook::hub().clearForTest();
+        ASSERT_EQ(GroupKeyBook::hub().declare(kRoom, {17, 18}), groupbook::Declare::Ok);
+        ASSERT_TRUE(GroupKeyBook::hub().room(kRoom, nullptr, &key));
+        host.members[17] = mode_a();
+        host.members[18] = mode_a();
+    }
+    void TearDown() override {
+        GroupKeyBook::hub().clearForTest();
+        mac2::LinkSecurity::hub().removeGroupKey(kRoom);
+    }
+};
+}  // namespace
+
+TEST_F(Rig, ModeARoomIsOneSealedBurstWithTheStartAndTheIdentityFilledIn) {
+    const GroupCommand c{true, 0.25f, 0};
+    const auto r = coord.command(kRoom, c);
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    ASSERT_EQ(host.sent.size(), 1u);
+    const Sent &s = host.sent[0];
+    EXPECT_EQ(s.kind, Sent::Burst);
+    EXPECT_EQ(s.skey, kGroupSupersedeBase + kRoom);
+    EXPECT_EQ(s.gen, r.cmd_id) << "a newer command for the room supersedes this one";
+
+    const Decoded d = decode(s.bytes, key);
+    ASSERT_TRUE(d.ok);
+    EXPECT_TRUE(d.hdr.group());
+    EXPECT_EQ(d.hdr.subnet, kRoom);
+    EXPECT_EQ(d.hdr.dst, macwire::kBroadcast);
+    EXPECT_EQ(d.hdr.fcnt, r.fcnt);
+    EXPECT_EQ(r.fcnt, 1u);
+    EXPECT_EQ(d.op.cmd_id, r.cmd_id);
+    EXPECT_EQ(d.op.epoch_s, host.epoch);
+    EXPECT_EQ(d.op.covop_case, LORA_COVER_OPERATION__COVOP_POSITION);
+    EXPECT_FLOAT_EQ(d.op.position, 0.25f);
+    EXPECT_EQ(0, memcmp(d.tag, d.want_tag, 8)) << "sealed under the room's key";
+    EXPECT_TRUE(s.seal.sealed && s.seal.group);
+    EXPECT_EQ(s.seal.peer, kRoom);
+    EXPECT_EQ(s.seal.key_epoch, key.key_id);
+
+    // The start travels in the hub grid's coordinates and equals the plan's instant.
+    const int64_t start = (int64_t) d.op.start_round * timedgrid::kRoundUs + d.op.start_offset_us;
+    EXPECT_EQ(start, r.start_at_us);
+    // After the last copy, the replies (370 ms for two members) and the motor lead.
+    const int64_t burst_end = kNow + 20'000 + 16 * 88'000 + 70'000;
+    EXPECT_EQ(r.start_at_us, burst_end + groupbook::listenWindowMs(2) * 1000 + groupplan::kMotorLeadUs);
+    // Priced with the probe frame: never shorter than the real one, at most the widest start fields.
+    EXPECT_GE(host.priced_len, s.bytes.size());
+    EXPECT_LE(host.priced_len, s.bytes.size() + 3);
+    for (const auto &m : r.members) {
+        EXPECT_EQ(m.disp, Disp::Burst);
+        EXPECT_TRUE(m.queued);
+    }
+}
+
+TEST_F(Rig, EachCommandDrawsANewIdentityAndTheNextGroupCounter) {
+    const auto a = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    const auto b = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_CLOSE});
+    ASSERT_EQ(a.status, GroupCoordinator::Status::Sent);
+    ASSERT_EQ(b.status, GroupCoordinator::Status::Sent);
+    EXPECT_GT(b.cmd_id, a.cmd_id) << "the hub-wide counter orders the commands";
+    EXPECT_EQ(b.fcnt, a.fcnt + 1);
+    // The counter is the hub's, not the room's: a unicast command in between moves it.
+    const uint32_t mid = next_cmd_id();
+    const auto c = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    EXPECT_GT(c.cmd_id, mid);
+}
+
+TEST_F(Rig, ModeBMembersGetOnePlacedCopyEachAndTheStartFollowsTheLastOne) {
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(4);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    ASSERT_EQ(host.count(Sent::Placed), 2);
+    EXPECT_EQ(host.count(Sent::Burst), 0);
+    const Sent &a = host.sent[0];
+    const Sent &b = host.sent[1];
+    EXPECT_EQ(a.member, 17);
+    EXPECT_EQ(b.member, 18);
+    EXPECT_EQ(a.bytes, b.bytes) << "the same sealed frame, restamped per copy by MAC-0";
+    EXPECT_EQ(a.skey, b.skey);
+    EXPECT_EQ(a.gen, b.gen);
+    // Slot 3 then slot 4 at their next marks; slot 4's mark is inside slot 3's reply window,
+    // so it waits for the next round.
+    EXPECT_EQ(a.t0, 3 * (int64_t) timedgrid::kSlotPitchUs + 7 * (int64_t) timedgrid::kRoundUs);
+    EXPECT_GE(b.t0, a.t0 + 70'000 + 400'000);
+    EXPECT_EQ(b.t0 % timedgrid::kRoundUs, 4 * (int64_t) timedgrid::kSlotPitchUs);
+    EXPECT_EQ(r.start_at_us, b.t0 + 70'000 + 400'000 + groupplan::kMotorLeadUs);
+    EXPECT_EQ(r.members[0].t0_us, a.t0);
+}
+
+TEST_F(Rig, AMixedRoomPlacesAfterTheBurstAndTheBurstSetsTheStartIfLater) {
+    host.members[18] = mode_b(4);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    ASSERT_EQ(host.count(Sent::Burst), 1);
+    ASSERT_EQ(host.count(Sent::Placed), 1);
+    const int64_t burst_end = kNow + 20'000 + 16 * 88'000 + 70'000;
+    const Sent &placed = host.sent[1];
+    EXPECT_GE(placed.t0, burst_end + 400'000) << "not inside the burst or its reply window";
+    EXPECT_EQ(r.members[0].disp, Disp::Burst);
+    EXPECT_EQ(r.members[1].disp, Disp::Placed);
+}
+
+TEST_F(Rig, AMemberWithoutTheKeyGetsTheOrdinaryOpAndASleepingOneNothing) {
+    GroupKeyBook::hub().declare(9, {30, 31, 32});
+    host.members[30] = mode_a();
+    host.members[30].key_installed = 0;   // no key
+    host.members[31] = mode_a();
+    host.members[31].awake = false;
+    host.members[32] = mode_a();
+    host.members[32].key_installed = GroupKeyBook::hub().keyIdOf(32);
+    const auto r = coord.command(9, GroupCommand{true, 0.5f, 0});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    ASSERT_EQ(r.members.size(), 3u);
+    EXPECT_EQ(r.members[0].disp, Disp::Unicast);
+    EXPECT_TRUE(r.members[0].queued);
+    EXPECT_EQ(r.members[1].disp, Disp::Asleep);
+    EXPECT_FALSE(r.members[1].queued);
+    EXPECT_EQ(r.members[2].disp, Disp::Burst);
+    EXPECT_EQ(host.count(Sent::Unicast), 1);
+    EXPECT_EQ(host.count(Sent::Burst), 1);
+    for (const auto &s : host.sent)
+        if (s.kind == Sent::Unicast) {
+            EXPECT_EQ(s.member, 30);
+            EXPECT_TRUE(s.cmd.is_position);
+            EXPECT_FLOAT_EQ(s.cmd.position, 0.5f);
+        }
+    mac2::LinkSecurity::hub().removeGroupKey(9);
+}
+
+TEST_F(Rig, ARoomOfOnlyUnkeyedMembersSendsNoGroupFrameAndNoStart) {
+    host.members[17].key_installed = 0;
+    host.members[18].key_installed = 0;
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(host.count(Sent::Unicast), 2);
+    EXPECT_EQ(host.count(Sent::Burst) + host.count(Sent::Placed), 0);
+    EXPECT_EQ(r.start_at_us, 0);
+    EXPECT_EQ(r.fcnt, 0u) << "no group frame, no group counter spent";
+}
+
+TEST_F(Rig, AStopIsNeverHeldAndNeverRefusedForSpread) {
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(4);
+    // Mode A member as well, so a far placed copy would make the plan TooSpread.
+    GroupKeyBook::hub().declare(8, {40, 41, 42});
+    host.members[40] = mode_a();
+    host.members[41] = mode_b(20);
+    host.members[42] = mode_b(21);
+    for (uint8_t a : {40, 41, 42}) host.members[a].key_installed = GroupKeyBook::hub().keyIdOf(a);
+    host.now = 3'000'000;
+    const auto r = coord.command(8, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(r.start_at_us, 0);
+    ASSERT_GE(host.sent.size(), 1u);
+    groupbook::Install k8;
+    ASSERT_TRUE(GroupKeyBook::hub().room(8, nullptr, &k8));
+    const Decoded d = decode(host.sent[0].bytes, k8);
+    ASSERT_TRUE(d.ok);
+    EXPECT_EQ(d.op.start_round, 0u);
+    EXPECT_EQ(d.op.start_offset_us, 0u);
+    EXPECT_EQ(d.op.operation, COV_OPERATION__CMD_STOP);
+    mac2::LinkSecurity::hub().removeGroupKey(8);
+}
+
+TEST_F(Rig, RefusalsSendNothingAndSpendNoGroupCounter) {
+    host.grid = false;
+    auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    EXPECT_EQ(r.status, GroupCoordinator::Status::Refused);
+    EXPECT_EQ(r.refused, Refuse::NoGrid);
+    host.grid = true;
+    host.members[17].awake = host.members[18].awake = false;
+    r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    EXPECT_EQ(r.status, GroupCoordinator::Status::Refused);
+    EXPECT_EQ(r.refused, Refuse::NoneReachable);
+    EXPECT_TRUE(host.sent.empty());
+    host.members[17] = mode_a();
+    r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    EXPECT_EQ(r.fcnt, 1u) << "the refused commands burned no counter value";
+}
+
+TEST_F(Rig, WithoutAWallClockNothingIsDrawnOrSent) {
+    host.clock = false;
+    const uint32_t before = cmd_id_counter().load();
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    EXPECT_EQ(r.status, GroupCoordinator::Status::NoClock);
+    EXPECT_TRUE(host.sent.empty());
+    EXPECT_EQ(cmd_id_counter().load(), before);
+}
+
+TEST_F(Rig, UnknownRoomAndAMemberWithoutAListener) {
+    EXPECT_EQ(coord.command(77, GroupCommand{}).status, GroupCoordinator::Status::UnknownRoom);
+    host.members.erase(18);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(r.members[1].disp, Disp::Asleep) << "reported as not reached";
+}
+
+TEST_F(Rig, TheRoomKeyIsInstalledForSealingAndFollowsARotation) {
+    auto &sec = mac2::LinkSecurity::hub();
+    ASSERT_EQ(sec.groupKeyId(kRoom), 0u);
+    ASSERT_EQ(coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN}).status,
+              GroupCoordinator::Status::Sent);
+    EXPECT_EQ(sec.groupKeyId(kRoom), key.key_id);
+
+    ASSERT_TRUE(GroupKeyBook::hub().rotate(kRoom));
+    groupbook::Install k2;
+    ASSERT_TRUE(GroupKeyBook::hub().room(kRoom, nullptr, &k2));
+    ASSERT_NE(k2.key_id, key.key_id);
+    // The members still hold the old key, so the room runs as unkeyed until reinstalled...
+    host.sent.clear();
+    auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    EXPECT_EQ(r.members[0].disp, Disp::Unicast);
+    // ...and once they hold the new one, frames are sealed under it.
+    host.members[17].key_installed = host.members[18].key_installed = k2.key_id;
+    host.sent.clear();
+    r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(sec.groupKeyId(kRoom), k2.key_id);
+    const Decoded d = decode(host.sent[0].bytes, k2);
+    ASSERT_TRUE(d.ok);
+    EXPECT_EQ(0, memcmp(d.tag, d.want_tag, 8));
+    EXPECT_EQ(r.fcnt, 1u) << "a new key restarts the counter";
+}
+
+TEST_F(Rig, ARefusedQueueIsReportedPerMember) {
+    host.accept = false;
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    for (const auto &m : r.members) EXPECT_FALSE(m.queued);
+}
+
+TEST_F(Rig, ACounterThatIsSpentRefusesInsteadOfWrapping) {
+    GroupKeyBook::hub().clearForTest();
+    ASSERT_EQ(GroupKeyBook::hub().declare(kRoom, {17, 18}), groupbook::Declare::Ok);
+    host.members[17].key_installed = host.members[18].key_installed = GroupKeyBook::hub().keyIdOf(17);
+    GroupKeyBook::hub().setLastFcntForTest(kRoom, 0x7FFFFFF0u);
+    ASSERT_EQ(GroupKeyBook::hub().nextFcnt(kRoom), 0u);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    EXPECT_EQ(r.status, GroupCoordinator::Status::CounterSpent);
+    EXPECT_TRUE(host.sent.empty());
+}
+
+TEST_F(Rig, APlainStopReportsNoStartInstantEvenThoughTheRoomIsReachable) {
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(r.start_at_us, 0);
+    const Decoded d = decode(host.sent[0].bytes, key);
+    ASSERT_TRUE(d.ok);
+    EXPECT_EQ(d.op.start_round, 0u);
+    EXPECT_EQ(d.op.start_offset_us, 0u);
+}
+
+TEST_F(Rig, APlacedCopyWaitsForTheTrackersFullResponseWindowAfterTheBurst) {
+    // At now = 11 s slot 19's mark (12.890625 s) falls between burst end + 370 ms (the
+    // nodes' reply window) and burst end + 400 ms (what the tracker holds the radio for):
+    // that mark is not clear.
+    host.now = 11'000'000;
+    host.members[18] = mode_b(19);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    const int64_t burst_end = host.now + 20'000 + 16 * 88'000 + 70'000;
+    ASSERT_EQ(host.count(Sent::Placed), 1);
+    EXPECT_GE(host.sent[1].t0, burst_end + 400'000);
+}

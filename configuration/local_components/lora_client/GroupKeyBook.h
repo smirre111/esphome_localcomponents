@@ -115,6 +115,31 @@ namespace esphome
           return true;
         }
 
+        // A room's members (ack order) and its key, for the coordinator. False when the
+        // room is not declared. `in->rank`/`size` describe the first member's place only.
+        bool room(uint8_t group_id, std::vector<uint8_t> *members, Install *in) const
+        {
+          std::lock_guard<std::mutex> lk(this->mutex_);
+          for (const auto &g : this->groups_)
+          {
+            if (g.group_id != group_id)
+              continue;
+            if (members != nullptr)
+              *members = g.members;
+            if (in != nullptr)
+            {
+              *in            = Install{};
+              in->group_id   = g.group_id;
+              in->key_id     = g.key_id;
+              memcpy(in->key, g.key, kKeyBytes);
+              in->fcnt_floor = g.last_fcnt;
+              in->size       = (uint8_t) g.members.size();
+            }
+            return true;
+          }
+          return false;
+        }
+
         // The key id the node SHOULD hold; 0 when it is in no room.
         uint32_t keyIdOf(uint8_t node) const
         {
@@ -145,6 +170,12 @@ namespace esphome
           return true;
         }
 
+        void setLastFcntForTest(uint8_t group_id, uint32_t v)
+        {
+          std::lock_guard<std::mutex> lk(this->mutex_);
+          if (Group *g = this->find_(group_id))
+            g->last_fcnt = v;
+        }
         void clearForTest()
         {
           std::lock_guard<std::mutex> lk(this->mutex_);

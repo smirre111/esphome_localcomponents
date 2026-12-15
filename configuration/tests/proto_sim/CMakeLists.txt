@@ -255,6 +255,7 @@ add_library(real_lora_client STATIC
     ${LORA_CLIENT_DIR}/HubLinkSecurity.cpp
     # S8: the hub's MAC wire v1 bodies (compiled in both configurations).
     ${LORA_CLIENT_DIR}/HubWire.cpp
+    ${LORA_CLIENT_DIR}/GroupCoordinator.cpp   # the room command: plan, seal, hand to the host
     # The hub predicts an auto-mode node's wake with the NODE'S own scheduler,
     # vendored rather than re-implemented — see Scheduler.h's banner.
     ${LORA_CLIENT_DIR}/Scheduler.cpp
@@ -293,6 +294,11 @@ add_executable(real_lora_client_test scenarios/real_lora_client_test.cpp)
 target_link_libraries(real_lora_client_test
     PRIVATE real_lora_client real_lora_cover GTest::gtest GTest::gtest_main)
 gtest_discover_tests(real_lora_client_test)
+
+add_executable(group_coordinator_test scenarios/group_coordinator_test.cpp)
+target_link_libraries(group_coordinator_test
+    PRIVATE real_lora_client real_lora_cover GTest::gtest GTest::gtest_main)
+gtest_discover_tests(group_coordinator_test)
 
 # ----------------------------------------------------------------------------
 # Phase 3 hub-cover: compile the REAL LoraCoverComponent against shims so
