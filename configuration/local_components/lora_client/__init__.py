@@ -14,6 +14,7 @@ import esphome.components.homeassistant as ha
 
 from esphome.components.esp32 import add_idf_sdkconfig_option
 import esphome.config_validation as cv
+import esphome.final_validate as fv
 from esphome.const import (
     CONF_NAME, 
     CONF_ID,
@@ -173,7 +174,9 @@ CONFIG_SCHEMA = cv.All(
             # lora_client entries at code-generation time.  0x00/0xFE/0xFF are
             # reserved (broadcast / subnet-broadcast).
             cv.Optional(CONF_SHORT_ADDRESS): cv.int_range(min=1, max=0xFD),
-            cv.Required(CONF_SUBNET_ADDRESS): cv.int_range(min=0, max=0xFF),
+            # Optional for a member of a lora_group (the room's address is used; if
+            # given it must equal it, checked by lora_group). Required otherwise.
+            cv.Optional(CONF_SUBNET_ADDRESS): cv.int_range(min=0, max=0xFF),
             cv.Required(CONF_TIME_ID): cv.use_id(time_.RealTimeClock),  # Require time component ID
             # Seconds the node sleeps after the nightly SLEEP (pushed in
             # ClientConfig). 24 h when omitted, as the C++ member default. The
@@ -232,6 +235,28 @@ CONFIG_SCHEMA = cv.All(
     .extend(lora_tracker.LORA_TRACKER_SCHEMA)
     .extend(cv.COMPONENT_SCHEMA)
 )
+
+
+def _final_validate(config):
+    """subnet_address may only be left out by a member of a lora_group."""
+    if CONF_SUBNET_ADDRESS not in config:
+        full = fv.full_config.get()
+        if _group_subnet_of(config[CONF_ID].id, full.get("lora_group", [])) is None:
+            raise cv.Invalid(
+                "subnet_address is required (it may only be left out by a member of a lora_group)"
+            )
+    return config
+
+
+def _group_subnet_of(client_id, groups):
+    for g in groups:
+        for m in g["members"]:
+            if m.id == client_id:
+                return g[CONF_SUBNET_ADDRESS]
+    return None
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
 
 
 LORA_LISTENER_SCHEMA = cv.Schema(
@@ -331,7 +356,10 @@ async def to_code(config):
             short_address,
         )
     cg.add(var.set_short_address(short_address))
-    cg.add(var.set_subnet_address(config[CONF_SUBNET_ADDRESS]))
+    subnet = config.get(CONF_SUBNET_ADDRESS)
+    if subnet is None:
+        subnet = _group_subnet_of(config[CONF_ID].id, CORE.config.get("lora_group", []))
+    cg.add(var.set_subnet_address(subnet))
     cg.add(var.set_address(config[CONF_MAC_ADDRESS].as_hex))
 
     cg.add(var.set_sleep_duration(config[CONF_SLEEP_DURATION]))

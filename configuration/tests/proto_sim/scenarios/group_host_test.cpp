@@ -529,3 +529,53 @@ TEST(GroupHost, AFallbackThatGoesUnansweredKeepsTheSession) {
     EXPECT_FALSE(r.b.awaitingAck()) << "precondition: the ladder gave up";
     EXPECT_TRUE(r.b.login_state_for_test().confirmed) << "FailKeep: the node may have run it and be deaf";
 }
+
+// ---- issue(): the room cover's entry, with the ordinary op as the fallback ---------------
+
+TEST(GroupHost, IssueSendsTheRoomCommandAndDoesNotFallBackWhenItWent) {
+    Rig r;
+    const auto is = GroupHubHost::hub().issue(kRoom, kOpen);
+    EXPECT_EQ(is.result.status, GroupCoordinator::Status::Sent);
+    EXPECT_FALSE(is.fell_back);
+    EXPECT_EQ(is.unicast_sent, 0u);
+    EXPECT_FALSE(r.a.awaitingAck()) << "no ordinary op beside the group frame";
+}
+
+TEST(GroupHost, IssueFallsBackToTheOrdinaryOpForEveryMemberWhenTheRoomCommandCannotGo) {
+    Rig r;
+    r.time.set_now(0, /*valid=*/false);   // no hub clock: no group frame can state its epoch
+    const auto is = GroupHubHost::hub().issue(kRoom, GroupCommand{true, 0.3f, 0});
+    EXPECT_EQ(is.result.status, GroupCoordinator::Status::NoClock);
+    EXPECT_TRUE(is.fell_back);
+    EXPECT_EQ(is.unicast_sent, 2u);
+    EXPECT_TRUE(r.a.awaitingAck());
+    EXPECT_TRUE(r.b.awaitingAck());
+    EXPECT_EQ(r.a.ctl_cmd_.covop_case, LORA_COVER_OPERATION__COVOP_POSITION);
+    EXPECT_FLOAT_EQ(r.a.ctl_cmd_.position, 0.3f);
+}
+
+TEST(GroupHost, IssueForAnUnknownRoomDoesNothing) {
+    Rig r;
+    const auto is = GroupHubHost::hub().issue(99, kOpen);
+    EXPECT_EQ(is.result.status, GroupCoordinator::Status::UnknownRoom);
+    EXPECT_FALSE(is.fell_back);
+    EXPECT_FALSE(r.a.awaitingAck());
+    EXPECT_FALSE(r.b.awaitingAck());
+}
+
+TEST(GroupHost, IssueWithEveryMemberAsleepFallsBackToNobody) {
+    Rig r;
+    constexpr uint32_t kNow = 1'789'000'000u;
+    r.time.set_now(kNow, /*valid=*/true);
+    for (Probe *p : {&r.a, &r.b}) {
+        p->last_sleep_epoch_ = kNow - 100;
+        p->node_mode_        = 0;
+        ASSERT_GT(p->ms_until_node_awake_for_test(), 0u);
+    }
+    const auto is = GroupHubHost::hub().issue(kRoom, kOpen);
+    EXPECT_EQ(is.result.status, GroupCoordinator::Status::Refused);
+    EXPECT_TRUE(is.fell_back);
+    EXPECT_EQ(is.unicast_sent, 0u) << "the ordinary path ignores a sleeper too";
+    EXPECT_FALSE(r.a.awaitingAck());
+    EXPECT_FALSE(r.b.awaitingAck());
+}

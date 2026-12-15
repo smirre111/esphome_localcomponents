@@ -27,6 +27,19 @@ namespace esphome
 
       GroupCoordinator::Result command(uint8_t group_id, const GroupCommand &cmd);
 
+      // What the room's cover calls: command(), and when the room command cannot go as
+      // a group frame (no clock, no grid yet, a Mode B room too spread out, the counter
+      // spent, ...) each member gets the ordinary unicast cover op instead, so the room
+      // still moves, only not at the same instant. `unicast_sent` counts the members the
+      // ordinary op was accepted for.
+      struct Issued
+      {
+        GroupCoordinator::Result result;
+        bool     fell_back{false};
+        unsigned unicast_sent{0};
+      };
+      Issued issue(uint8_t group_id, const GroupCommand &cmd);
+
       // A node's ack that names a group key (the listener hands every such ack here).
       // True when it belongs to a pending room command.
       bool note_ack(uint8_t addr, uint32_t key_id, uint32_t fcnt, bool ok);

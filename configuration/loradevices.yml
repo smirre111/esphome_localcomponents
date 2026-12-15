@@ -246,10 +246,25 @@ lora_client:
         days: daily
         action: open
 
+# The living room as ONE room: a command to the room cover moves both blinds at the
+# same time (docs/subnet-groupcast-concept.md). Members are in ACK order. The
+# blinds' own entities stay as they are and remain the source of truth for each.
+lora_group:
+  - id: room_wohnzimmer
+    subnet_address: 2
+    members: [rol_1, rol_2]
+
 #mac_address: c4:9e:5f:fe:8c:e0
 
 
 cover:
+  - platform: loracover
+    type: group
+    lora_group_id: room_wohnzimmer
+    name: "Rollladen Wohnzimmer"
+    id: room_wohnzimmer_cover
+    invert_position: false   # as both blinds' own
+
   - platform: loracover
     lora_client_id: rol_1
     name: "RollladenWohnzimmer1"

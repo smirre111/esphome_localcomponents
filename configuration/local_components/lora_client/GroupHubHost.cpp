@@ -130,6 +130,26 @@ namespace esphome
 
     GroupHost &GroupHubHost::host() { return *this->impl_; }
 
+    GroupHubHost::Issued GroupHubHost::issue(uint8_t group_id, const GroupCommand &cmd)
+    {
+      Issued out;
+      out.result = this->command(group_id, cmd);
+      if (out.result.status == GroupCoordinator::Status::Sent ||
+          out.result.status == GroupCoordinator::Status::UnknownRoom)
+        return out;   // sent as a room command; or no such room: nothing to fall back to
+      out.fell_back = true;
+      std::vector<uint8_t> members;
+      groupbook::GroupKeyBook::hub().room(group_id, &members, nullptr);
+      for (uint8_t a : members)
+        if (LORAListener *l = LORAListener::by_address(a))
+          if (l->group_send_cover_op(cmd.is_position, cmd.position, cmd.operation))
+            ++out.unicast_sent;
+      ESP_LOGW(kGroupTag, "room %u: no group frame (status %d, refused %d) — ordinary op to %u of %u members",
+               (unsigned) group_id, (int) out.result.status, (int) out.result.refused,
+               out.unicast_sent, (unsigned) members.size());
+      return out;
+    }
+
     bool GroupHubHost::note_ack(uint8_t addr, uint32_t key_id, uint32_t fcnt, bool ok)
     {
       return this->impl_->coordinator.onAck(addr, key_id, fcnt, ok);
