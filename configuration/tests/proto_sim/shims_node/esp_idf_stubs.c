@@ -207,8 +207,12 @@ struct esp_timer {
 
 static struct esp_timer g_timers[TIMER_MAX];
 
+/* A test sets this to make the next esp_timer_create calls fail (heap exhaustion). */
+int proto_sim_timer_create_fail = 0;
+
 esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out) {
     if (!args || !out) return ESP_ERR_INVALID_ARG;
+    if (proto_sim_timer_create_fail) return ESP_FAIL;
     for (int i = 0; i < TIMER_MAX; i++) {
         if (!g_timers[i].used) {
             g_timers[i].used     = 1;

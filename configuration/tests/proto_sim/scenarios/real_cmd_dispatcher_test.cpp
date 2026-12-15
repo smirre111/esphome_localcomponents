@@ -36,6 +36,7 @@ extern "C" {
 #include "sim/crypto.h"
 
 extern "C" uint64_t proto_sim_timer_last_once_us;   // esp_idf_stubs.c: the last esp_timer_start_once timeout
+extern "C" int proto_sim_timer_create_fail;   // esp_idf_stubs.c: make esp_timer_create fail
 
 #include <array>
 #include <psa/crypto.h>
@@ -8339,9 +8340,9 @@ TEST_F(RoomGroup, AGroupCoverOpRunsOnceAndItsAckIsAGroupAck) {
     EXPECT_EQ(moves(), 1u);
     EXPECT_TRUE(drainTx(disp).empty());
     proto_sim_timer_advance_us(ackcache::kBurstSpanUs + 50'000);
-    feed(f);   // a retry: the ack was lost
+    feed(f);   // a late copy, or a replay: the hub never retries a group counter (I-5)
     EXPECT_EQ(moves(), 1u);
-    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK, 101), 1u);
+    EXPECT_TRUE(drainTx(disp).empty()) << "no re-ack on the group path: it could only collide";
 }
 
 TEST_F(RoomGroup, TheAckOnTheAirNamesTheGroupKey) {
@@ -8471,9 +8472,26 @@ TEST_F(RoomGroup, AnOlderGroupCommandHeardAfterANewerOneIsAckedNotRun) {
     drainTx(disp);
     feed(group_cover(102, /*cmd_id=*/7));   // overtaken: a late copy of an older command
     EXPECT_EQ(moves(), 0u);
-    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK, 102), 1u);
+    // Not an OK (review I-1): the hub would count it as done and send no fallback.
+    const auto tx = drainTx(disp);
+    EXPECT_EQ(count(tx, BlindsStatusCmd::SYSCMD_GROUP_ACK, 102), 0u);
+    EXPECT_EQ(count(tx, BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 102), 1u);
     feed(group_cover(103, /*cmd_id=*/10));  // a newer one still runs
     EXPECT_EQ(moves(), 1u);
+}
+
+// The same command again (a re-pack under a new counter) is the same decision:
+// acknowledged, not run twice.
+TEST_F(RoomGroup, TheSameGroupCommandUnderANewCounterIsAckedOkNotRun) {
+    joinGroup();
+    feed(group_cover(101, /*cmd_id=*/9));
+    drainMoves();
+    drainTx(disp);
+    feed(group_cover(102, /*cmd_id=*/9));
+    EXPECT_EQ(moves(), 0u);
+    const auto tx = drainTx(disp);
+    EXPECT_EQ(count(tx, BlindsStatusCmd::SYSCMD_GROUP_ACK, 102), 1u);
+    EXPECT_EQ(count(tx, BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 102), 0u);
 }
 
 // The group guard is forgeable (anyone holding the room key), so it must not
@@ -8511,8 +8529,13 @@ TEST_F(RoomGroup, AForgedGroupCommandIdCannotShutOutTheSession) {
     g_sysop_cmd_id = 0;
     EXPECT_TRUE(sys.getAutoMode()) << "a sysop still runs";
 
+    drainTx(disp);
     feed(group_cover(102, /*cmd_id=*/20));   // the forged id does hold back later group frames
     EXPECT_EQ(moves(), 0u);
+    // ...but visibly: an error, so the hub sends the unicast fallback (review I-1).
+    const auto tx = drainTx(disp);
+    EXPECT_EQ(count(tx, BlindsStatusCmd::SYSCMD_GROUP_ACK, 102), 0u);
+    EXPECT_EQ(count(tx, BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 102), 1u);
 }
 
 TEST_F(RoomGroup, AnAckQueuedUnderOneKeyIsNotSentUnderAnother) {
@@ -8543,7 +8566,9 @@ TEST_F(RoomGroup, AnOlderGroupCommandAfterAUnicastOneIsAckedNotRun) {
     drainTx(disp);
     feed(group_cover(101, /*cmd_id=*/9));
     EXPECT_EQ(moves(), 0u);
-    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK, 101), 1u);
+    const auto tx = drainTx(disp);   // overtaken by a newer decision: an error, not an OK (I-1)
+    EXPECT_EQ(count(tx, BlindsStatusCmd::SYSCMD_GROUP_ACK, 101), 0u);
+    EXPECT_EQ(count(tx, BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 101), 1u);
 }
 
 // Ack stagger (D9): after a burst each member's ack waits for its rank's slot.
@@ -8555,6 +8580,19 @@ TEST_F(RoomGroup, AnAckAfterABurstWaitsForItsRankSlot) {
     EXPECT_EQ(moves(), 1u);
     const int64_t end = disp.getBurstEndUs();
     ASSERT_GT(end, nodeclock::nowUs()) << "the burst is still running";
+    EXPECT_EQ(disp.getReplyNotBeforeUs(), end + 40'000 + 1 * 45'000);
+}
+
+// Review I-6 (F10): a member that hears only the LAST copy processes it after that
+// copy's own RxDone, so the burst has already ended by then -- and it must still
+// wait for its slot instead of answering in rank 0's.
+TEST_F(RoomGroup, AMemberThatHearsOnlyTheLastCopyStillWaitsForItsSlot) {
+    joinGroup();   // rank 1
+    feed(group_cover(101, /*cmd_id=*/9, kGroupKeyId, kSubnet, LoraInterface::broadcastAddressing,
+                     /*burst_idx=*/16, /*burst_cnt=*/17));
+    EXPECT_EQ(moves(), 1u);
+    const int64_t end = disp.getBurstEndUs();
+    ASSERT_LE(end, nodeclock::nowUs()) << "the last copy: the burst is already over";
     EXPECT_EQ(disp.getReplyNotBeforeUs(), end + 40'000 + 1 * 45'000);
 }
 
@@ -8647,9 +8685,7 @@ TEST_F(RoomGroup, AGroupCommandWithoutAnIdentityIsRefused) {
     EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 101), 1u);
     proto_sim_timer_advance_us(ackcache::kBurstSpanUs + 50'000);
     feed(group_cover(101, 0));
-    auto sent = drainTx(disp);
-    EXPECT_EQ(count(sent, BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 101), 1u);
-    EXPECT_EQ(count(sent, BlindsStatusCmd::SYSCMD_GROUP_ACK, 101), 0u);
+    EXPECT_TRUE(drainTx(disp).empty()) << "a repeated refusal is not answered again (I-5)";
 }
 
 TEST_F(RoomGroup, ALoginFromARebootedHubDropsTheGroupKey) {
@@ -8703,6 +8739,17 @@ TEST_F(RoomGroup, AGroupCommandWithAStartIsAckedAtOnceAndRunsOnlyAtItsInstant) {
     proto_sim_timer_advance_us(5'000'000);
     proto_sim_timer_fire_all();
     EXPECT_EQ(moves(), 1u);
+}
+
+// Review I-7: with no timer to hold the command, it runs at once (late beats lost)
+// and the node does not recurse until the stack is gone.
+TEST_F(RoomGroup, AHeldCommandRunsAtOnceWhenTheTimerCannotBeCreated) {
+    joinHeld();
+    proto_sim_timer_create_fail = 1;
+    feedNow(group_cover_start(101, /*cmd_id=*/7, /*stamp_round=*/100, /*rounds_ahead=*/1));
+    proto_sim_timer_create_fail = 0;
+    EXPECT_EQ(moves(), 1u) << "no timer: started now";
+    EXPECT_FALSE(disp.groupHoldPending());
 }
 
 TEST_F(RoomGroup, ACopyAndTheUnicastFallbackOfAHeldCommandAreAckedNotRun) {
