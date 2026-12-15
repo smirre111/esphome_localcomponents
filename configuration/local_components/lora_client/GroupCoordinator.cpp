@@ -66,14 +66,12 @@ namespace esphome
       groupplan::Input in;
       in.grid_started = this->host_.gridStarted();
       in.room_size    = addrs.size();
-      uint8_t slot[groupplan::kMaxMembers] = {};
       for (size_t i = 0; i < addrs.size() && i < groupplan::kMaxMembers; ++i)
       {
         GroupHost::MemberView v;
         groupplan::Member    &m = in.member[i];
         if (!this->host_.member(addrs[i], &v))
           continue;   // no listener: reported as not reached (asleep)
-        slot[i]       = v.slot;
         m.awake       = v.awake;
         m.session_ok  = v.session_ok;
         m.key_current = key.key_id != 0 && v.key_installed == key.key_id;
@@ -117,7 +115,7 @@ namespace esphome
       {
         if (groupplan::classify(in.member[i]) != groupplan::Disp::Placed)
           continue;
-        const int64_t t0 = this->host_.nextClearT0(slot[i], not_before, len);
+        const int64_t t0 = this->host_.nextClearT0(addrs[i], not_before, len);
         in.member[i].placed_t0_us = t0;
         not_before = t0 + in.placed_air_us + in.placed_reply_us;
       }

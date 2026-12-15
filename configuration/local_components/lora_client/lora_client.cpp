@@ -37,6 +37,7 @@ namespace esphome
       // generation belongs to the listener's lifetime, as it did when it was a
       // member.
       s_keys().forget(static_cast<mac::Addr>(this->short_address_));
+      group_registry_remove_(this);
     }
 
     void LORAListener::setup()

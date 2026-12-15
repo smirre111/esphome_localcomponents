@@ -70,9 +70,10 @@ namespace esphome
       virtual int64_t burstAirEndUs(int64_t start_us, size_t len) = 0;
       virtual int64_t placedAirUs(size_t len) = 0;
       virtual int64_t replyWindowUs() = 0;
-      // The first mark of `slot` at or after `not_before_us` that is clear of what is
-      // already reserved, for ONE copy of `len` bytes that is answered.
-      virtual int64_t nextClearT0(uint8_t slot, int64_t not_before_us, size_t len) = 0;
+      // The first mark of `member`'s slot at or after `not_before_us` that is clear of what
+      // is already reserved (and of the member's own last placement), for ONE copy of
+      // `len` bytes that is answered. By member, not slot: slots are not unique.
+      virtual int64_t nextClearT0(uint8_t member, int64_t not_before_us, size_t len) = 0;
 
       // The supersession key and generation the frame is queued under (so a newer
       // command for the room replaces it; concept section 7).

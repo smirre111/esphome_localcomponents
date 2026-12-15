@@ -312,6 +312,10 @@ namespace esphome
       }
       void      releaseListen(uint32_t key) { this->sched_.release_listen(key); }
       uint32_t  msUntilNextClearT0(uint8_t slot) const;
+      // A newer command now exists under `key` (generation `gen`): a frame still queued
+      // under it with a lower generation is dropped at the front of the queue. For a
+      // command the hub has stopped tracking without sending anything newer for it.
+      void      supersede(uint32_t key, uint32_t gen) { this->sched_.note_generation(key, gen); }
 
       // Returns false when the frame was DROPPED rather than queued — no free
       // pool buffer, or the handoff queue full. Callers that merely want the

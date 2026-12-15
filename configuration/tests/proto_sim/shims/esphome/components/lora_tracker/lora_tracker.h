@@ -81,6 +81,7 @@ public:
     // B1 grid anchor — mirrors production. Set once, never moved.
     void    startGrid();
     int64_t gridAnchorUs() const { return grid_anchor_us_; }
+    void    set_grid_anchor_for_test(int64_t a) { grid_anchor_us_ = a; }
     bool    gridStarted() const  { return grid_started_; }
     // Mirrors production: false until setup() has finished. The shim never runs
     // setup(), so it defaults to true; a test that models a hub boot clears it.
@@ -133,6 +134,9 @@ public:
     uint32_t             last_supersede_key{0};
     uint32_t             last_supersede_gen{0};
     std::vector<uint32_t> sent_supersede_gen;
+    // supersede(key, gen): what the hub declared stale without sending anything newer.
+    std::vector<std::pair<uint32_t, uint32_t>> superseded;
+    void supersede(uint32_t key, uint32_t gen) { superseded.emplace_back(key, gen); }
     std::vector<int64_t> sent_earliest_us;
     bool                 last_on_mark{false};
     bool                 last_expects_reply{true};

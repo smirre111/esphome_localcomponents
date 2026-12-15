@@ -181,6 +181,13 @@ namespace esphome
       void set_in_slot_confirm_for_test(bool v) { this->have_in_slot_confirm_ = v; }
       void set_last_uplink_t0_for_test(int64_t t0_us) { this->last_uplink_t0_us_ = t0_us; }
       void set_last_placed_t0_for_test(int64_t t0_us) { this->last_placed_t0_us_ = t0_us; }
+      // A frame other than a unicast took this node's mark (a placed group copy): the
+      // next placement must clear it.
+      void note_placed_t0(int64_t t0_us)
+      {
+        if (t0_us > this->last_placed_t0_us_)
+          this->last_placed_t0_us_ = t0_us;
+      }
 
     private:
       LinkTimingHost &host_;

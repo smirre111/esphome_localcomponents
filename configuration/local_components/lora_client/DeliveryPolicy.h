@@ -390,6 +390,8 @@ struct ControlQueue
         return true;
     }
     bool hasCover() const { return this->find(true, 0) >= 0; }
+    // Drop a waiting cover op. True when there was one.
+    bool dropCover() { return this->removeCover(); }
 
 private:
     int find(bool cover, int32_t sysop) const

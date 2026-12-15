@@ -1,0 +1,169 @@
+// GroupHubHost.cpp -- see GroupHubHost.h.
+#include "lora_client_internal.h"
+
+#include "esphome/components/lora_client/GroupHubHost.h"
+#include "esphome/components/lora_client/LoraTiming.h"
+
+namespace esphome
+{
+  namespace lora_tracker
+  {
+    namespace
+    {
+      const char *const kGroupTag = "lora_group";
+      // The hub holds the channel in RX this long after a frame a node answers
+      // (LORATracker::responseWindowMs). GroupKeyBook's listen window is at most this.
+      constexpr int64_t kReplyWindowUs = 400'000;
+    }  // namespace
+
+    class GroupHubHost::Impl : public GroupHost
+    {
+    public:
+      Impl() : coordinator(*this, kHubAddress) {}
+
+      GroupCoordinator coordinator;
+      LORATracker     *tracker{nullptr};
+
+      // ---- GroupHost ---------------------------------------------------------------
+      bool member(uint8_t addr, MemberView *out) override
+      {
+        LORAListener *l = LORAListener::by_address(addr);
+        if (l == nullptr)
+          return false;
+        if (this->tracker == nullptr)
+          this->tracker = l->tracker();
+        const LORAListener::GroupView v = l->group_view();
+        out->awake         = v.awake;
+        out->session_ok    = v.session_ok;
+        out->key_installed = v.key_installed;
+        out->placeable     = v.placeable;
+        out->slot          = v.slot;
+        return true;
+      }
+      bool gridStarted() override { return this->tracker != nullptr && this->tracker->gridStarted(); }
+      int64_t nowUs() override { return esp_timer_get_time(); }
+      bool wallClock(uint32_t *epoch_s) override
+      {
+        // Any member's clock is the hub's.
+        for (uint8_t a : this->members_)
+          if (LORAListener *l = LORAListener::by_address(a))
+            return l->group_wall_clock(epoch_s);
+        return false;
+      }
+      bool gridStamp(int64_t t_us, uint32_t *round, uint32_t *offset_us) override
+      {
+        if (!this->gridStarted())
+          return false;
+        const int64_t rel = t_us - this->tracker->gridAnchorUs();
+        if (rel < 0)
+          return false;
+        *round     = (uint32_t) (rel / (int64_t) timedgrid::kRoundUs);
+        *offset_us = (uint32_t) (rel % (int64_t) timedgrid::kRoundUs);
+        return true;
+      }
+      static size_t onAir_(size_t len) { return len + macwire::kStampBytes; }
+      int64_t burstStartUs() override
+      {
+        return esp_timer_get_time() + (this->tracker != nullptr ? this->tracker->txDrainUs() : 0);
+      }
+      int64_t burstAirEndUs(int64_t start_us, size_t len) override
+      {
+        return start_us + (int64_t) (loratiming::kBurstCopies - 1) * loratiming::kBurstCopyStrideUs +
+               (int64_t) loratiming::downlinkTimeOnAirUs((uint32_t) onAir_(len));
+      }
+      int64_t placedAirUs(size_t len) override
+      {
+        return (int64_t) loratiming::downlinkTimeOnAirUs((uint32_t) onAir_(len));
+      }
+      int64_t replyWindowUs() override { return kReplyWindowUs; }
+      int64_t nextClearT0(uint8_t member, int64_t not_before_us, size_t len) override
+      {
+        // Through the member's own listener: its slot, and its own last placement is
+        // cleared too (slots are not unique, so never look a member up by slot).
+        LORAListener *l = LORAListener::by_address(member);
+        return l != nullptr ? l->group_next_mark(not_before_us, len) : not_before_us;
+      }
+
+      bool sendBurst(const uint8_t *frame, size_t len, uint32_t skey, uint32_t gen,
+                     const mac2::FrameSeal &seal) override
+      {
+        if (this->tracker == nullptr)
+          return false;
+        TxPolicy p;
+        p.supersede_key = skey;
+        p.supersede_gen = gen;
+        p.on_mark       = false;
+        p.sealer        = seal.sealed ? &mac2::LinkSecurity::copySealerV1 : nullptr;
+        p.seal_binding  = seal.binding();
+        return this->tracker->send(const_cast<uint8_t *>(frame), len, p);
+      }
+      bool sendPlaced(uint8_t member, const uint8_t *frame, size_t len, int64_t t0_us,
+                      uint32_t skey, uint32_t gen, const mac2::FrameSeal &seal) override
+      {
+        LORAListener *l = LORAListener::by_address(member);
+        return l != nullptr && l->group_send_placed(frame, len, t0_us, skey, gen, seal);
+      }
+      bool sendUnicast(uint8_t member, const GroupCommand &cmd) override
+      {
+        LORAListener *l = LORAListener::by_address(member);
+        return l != nullptr && l->group_send_cover_op(cmd.is_position, cmd.position, cmd.operation);
+      }
+
+      std::vector<uint8_t> members_;   // the room being commanded (set by command())
+    };
+
+    GroupHubHost::GroupHubHost() : impl_(new Impl()) {}
+
+    GroupHubHost &GroupHubHost::hub()
+    {
+      static GroupHubHost h;
+      return h;
+    }
+
+    GroupHost &GroupHubHost::host() { return *this->impl_; }
+
+    GroupCoordinator::Result GroupHubHost::command(uint8_t group_id, const GroupCommand &cmd)
+    {
+      Impl &im = *this->impl_;
+      im.tracker = nullptr;
+      im.members_.clear();
+      groupbook::GroupKeyBook::hub().room(group_id, &im.members_, nullptr);
+      for (uint8_t a : im.members_)
+        if (LORAListener *l = LORAListener::by_address(a))
+          if (l->tracker() != nullptr)
+          {
+            im.tracker = l->tracker();
+            break;
+          }
+
+      const GroupCoordinator::Result r = im.coordinator.command(group_id, cmd);
+
+      if (r.status != GroupCoordinator::Status::Sent)
+      {
+        ESP_LOGW(kGroupTag, "room %u: command not sent (status %d, refused %d)", (unsigned) group_id,
+                 (int) r.status, (int) r.refused);
+        return r;
+      }
+      unsigned n[5] = {0, 0, 0, 0, 0};
+      for (const auto &m : r.members)
+      {
+        ++n[(int) m.disp];
+        // A member the room command reaches by group frame gives way in its own channel.
+        if ((m.disp == groupplan::Disp::Burst || m.disp == groupplan::Disp::Placed) && m.queued)
+          if (LORAListener *l = LORAListener::by_address(m.addr))
+            l->group_purge_cover_op(r.cmd_id);
+        if (!m.queued && m.disp != groupplan::Disp::Asleep && m.disp != groupplan::Disp::NoSession)
+          ESP_LOGW(kGroupTag, "room %u: node %u not queued (%d)", (unsigned) group_id,
+                   (unsigned) m.addr, (int) m.disp);
+      }
+      ESP_LOGI(kGroupTag,
+               "room %u cmd %u fcnt %u: burst %u, placed %u, ordinary op %u, not reached %u; start in %lld ms",
+               (unsigned) group_id, (unsigned) r.cmd_id, (unsigned) r.fcnt,
+               n[(int) groupplan::Disp::Burst], n[(int) groupplan::Disp::Placed],
+               n[(int) groupplan::Disp::Unicast],
+               n[(int) groupplan::Disp::Asleep] + n[(int) groupplan::Disp::NoSession],
+               (long long) (r.start_at_us != 0 ? (r.start_at_us - esp_timer_get_time()) / 1000 : 0));
+      return r;
+    }
+  }  // namespace lora_tracker
+}  // namespace esphome

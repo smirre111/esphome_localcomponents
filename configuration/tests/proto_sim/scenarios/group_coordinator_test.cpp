@@ -67,7 +67,8 @@ struct FakeHost : GroupHost {
         priced_len = len; return start + 16 * 88'000 + 70'000; }
     int64_t placedAirUs(size_t) override { return 70'000; }
     int64_t replyWindowUs() override { return 400'000; }
-    int64_t nextClearT0(uint8_t slot, int64_t nb, size_t) override {
+    int64_t nextClearT0(uint8_t member, int64_t nb, size_t) override {
+        const uint8_t slot = members.at(member).slot;
         const int64_t base = (int64_t) slot * timedgrid::kSlotPitchUs;
         if (nb <= base) return base;
         const int64_t k = (nb - base + timedgrid::kRoundUs - 1) / timedgrid::kRoundUs;

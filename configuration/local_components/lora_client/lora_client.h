@@ -58,6 +58,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <algorithm>
 #include <vector>
 
 // Generated protobuf-c type, declared here rather than including
@@ -180,7 +181,12 @@ namespace esphome
       void setup() override;
       void dump_config() override;
 
-      void set_parent(LORATracker *parent) { parent_ = parent; }
+      void set_parent(LORATracker *parent)
+      {
+        parent_ = parent;
+        if (parent != nullptr)
+          group_registry_add_(this);
+      }
       void set_short_address(uint8_t address) { this->short_address_ = address; }
       // The address MAC-0 routes this node's uplinks by (UplinkDemux.h).
       uint8_t short_address() const { return static_cast<uint8_t>(this->short_address_); }
@@ -603,6 +609,38 @@ namespace esphome
       void set_grid_aligned(bool v) { this->grid_aligned_ = v; }
       bool grid_aligned() const     { return this->grid_aligned_; }
       uint8_t grid_slot() const     { return this->grid_slot_; }
+
+      // ---- room groups (GroupHubHost.h, concept sections 7 and 15) -------------------
+      // What the coordinator needs to know of this node, from the same sources the
+      // unicast path decides with (no second opinion).
+      struct GroupView
+      {
+        bool     awake{false};          // not asleep by the sleep model
+        bool     session_ok{false};     // confirmed session, no relogin pending
+        uint32_t key_installed{0};      // the room key id the node acked (0 = none)
+        bool     placeable{false};      // grid-aligned and the hub may single-shot it now
+        uint8_t  slot{0};
+      };
+      GroupView group_view() const;
+      // The first clear mark of this node's slot at or after `not_before_us` for ONE
+      // answered copy of `len` bytes (the placement the unicast path would use).
+      int64_t   group_next_mark(int64_t not_before_us, size_t len) const;
+      // One copy of a sealed group frame at `t0_us` (this node's mark). The mark is
+      // spent only if the frame entered the queue, as for a unicast.
+      bool      group_send_placed(const uint8_t *frame, size_t len, int64_t t0_us,
+                                  uint32_t supersede_key, uint32_t supersede_gen,
+                                  const mac2::FrameSeal &seal);
+      // The ordinary tracked cover op (a member without the room key).
+      bool      group_send_cover_op(bool is_position, float position, int32_t operation);
+      // A room command supersedes this node's cover op that is still being delivered
+      // or waiting (review F9): the ladder stops, the queued frame is dropped, a cover
+      // op waiting behind it is forgotten. A sysop is never touched.
+      void      group_purge_cover_op(uint32_t cmd_id);
+      // The hub wall clock, false while it is not valid.
+      bool      group_wall_clock(uint32_t *epoch_s) const;
+      LORATracker *tracker() const { return this->parent_; }
+      // The listener with this short address, or nullptr.
+      static LORAListener *by_address(uint8_t addr);
 
       // For tests: optimistic-single-shot bookkeeping of the tracked command.
       bool op_short_wait_spent_for_test() const { return this->ctl().short_wait_spent; }
@@ -1419,6 +1457,25 @@ namespace esphome
       bool     group_install_refused_{false};   // the node answered ACK_ERROR: no such case
       uint32_t group_refused_fw_{0};            // the firmware that said so
       uint32_t group_key_installed_{0};         // key id the node acked; 0 = none
+      // Every listener with a tracker, so a room's members are found by address. Inline
+      // (set_parent is, and the tracker's own host tests instantiate it without this
+      // component's .cpp files). A hub has a handful; a host test builds and drops many.
+      static std::vector<LORAListener *> &group_registry_()
+      {
+        static std::vector<LORAListener *> r;
+        return r;
+      }
+      static void group_registry_add_(LORAListener *l)
+      {
+        auto &r = group_registry_();
+        if (std::find(r.begin(), r.end(), l) == r.end())
+          r.push_back(l);
+      }
+      static void group_registry_remove_(LORAListener *l)
+      {
+        auto &r = group_registry_();
+        r.erase(std::remove(r.begin(), r.end(), l), r.end());
+      }
       void     note_position_unknown_(bool unknown);
       bool     last_position_unknown_{false};
       sessiondiag::NodeReport last_node_report_{};
