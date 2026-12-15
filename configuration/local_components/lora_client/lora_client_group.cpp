@@ -89,9 +89,10 @@ namespace esphome
       if (this->ctl_cmd_.kind != ControlCommand::Kind::COVER || !this->ctl_busy_())
         return;
       // The one in flight: its ladder stops (timer, wait, ack ids) and a copy still
-      // queued under this node's key is stale. The node would only ack the older id
-      // and not run it, so this is hygiene -- no more retries, no 17 copies of a
-      // command that has been overtaken.
+      // queued under this node's key is stale. This is the ORDERING guarantee, not only
+      // hygiene: the node's unicast guard is the session's, which a group command does not
+      // advance (a forged group id must not shut the session out), so an older unicast
+      // heard after the room command WOULD run. Purging it here is what prevents that.
       this->dlv_.cancel(CH_CONTROL);
       this->ctl_cmd_.deferred_until_login = false;
       if (this->parent_ != nullptr)

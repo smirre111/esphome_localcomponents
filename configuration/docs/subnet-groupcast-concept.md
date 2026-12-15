@@ -248,13 +248,14 @@ Blockers: B1 single counter space in node admission (section 5 key space); B2 ac
 **Built and host-verified** (hub branch `group-wire`, node branch `group-wire`; nothing pushed, nothing flashed): the wire and node receive path (steps 1-2), the hub send path (3), `GroupPlan` / `GroupCoordinator` / `GroupHubHost` with F9, ack matching and the unicast fallback (step 4, commits 1-4), F11, D11's counter floor on the node, the YAML `lora_group`, the room cover and the ordinary-op fallback (step 5), and seam tests in which the real hub's room frames meet the real node (key install adopted and acked, command held, run at its start, ack matched by (key, FCNT); the fallback's floor shuts the group window). Hub suite 1956, node suite 30/30, `esphome compile loradevices.yml` clean, node firmware builds (1.1.63).
 
 **Known limits, deliberately left:**
-- A Mode B room of more than 2-3 members is refused as TooSpread (each placed copy is answered, so copies are serialised by their reply windows); `issue()` then sends the ordinary op to every member. The surplus-into-burst policy is not built; it needs the measurement below first.
+- ~~A Mode B room of more than 2-3 members is refused as TooSpread.~~ Superseded by section 17: a command with a start now goes out as a placed train (up to 6 members). A mixed room's burst is still not aligned to the Mode B members' marks (review P7).
 - The fallback waits a fixed 1 s after the last reply window, not the blind's travel time (a fallback to a node that is moving costs a spent FailKeep ladder and nothing else).
 - The per-member report is a log line per command (`lora_group` tag), not an entity. `SessionDiag`-style entities are a follow-up.
-- No test reads the per-copy `epoch_s` freshness against a node that HAS a wall clock across the seam (the node unit tests do); production nodes without a synced clock rely on the stamp check alone (D17).
+- D17 is weaker than this section first said: a node without a synced clock has NO freshness check at all (the stamp only anchors the start; it proves nothing about age). The counter window and the cmd_id guard are what bound a replay there. The `epoch_s` window of a node that has a clock is now one-sided and widened by the hold (section 17, I-4).
+- D11's daily key rotation is NOT built: `GroupKeyBook::rotate()` has no production caller. A key lives for the hub's uptime. Before it is built, a unicast `floor_fcnt` must carry the key id (today a floor issued under an old key would raise the counter of the new key).
 
 **Step 6, hardware. Every flash/OTA needs the user's approval per action; order node 1 OTA, node 2 serial, hub last** (a node that does not know the group frames drops them, so any order is safe; the hub falls back to the ordinary op for a member without the key, which is also the behaviour while only some nodes are updated).
-1. Build node fw 1.1.63 (`idf.py build`), copy to `https_hosted/` only when the OTA is approved; hub `esphome compile loradevices.yml` from a short path (`C:\hsrN`).
+1. Build node fw 1.1.64 (`idf.py build`), copy to `https_hosted/` only when the OTA is approved; hub `esphome compile loradevices.yml` from a short path (`C:\hsrN`).
 2. After the hub boots: both nodes log `Group key ... installed: group 2, rank 0/1 of 2`, the hub `Room key acknowledged`. If a node reports `groupKeyId 0` after a login the install ladder retries (3 x 5 s, then waits for the next beacon).
 3. Room cover open/close in Mode A (nodes awake, interactive): expect `room 2 cmd N ...: burst 2` and both blinds start within one motor lead of each other. Measure: start spread between the two drive edges (node log `Drive edge`), the `Group command ... held` lines, the 130 ms lead.
 4. Same in Mode B (both nodes promoted): expect `placed 2` (two copies, one per mark) and `start in` below 5 s; read the staggered acks (rank 0 first, 45 ms apart) on the hub.
@@ -262,3 +263,30 @@ Blockers: B1 single counter space in node admission (section 5 key space); B2 ac
 6. Fallback: block one node's ack (distance or the sleeping model) and expect `did not confirm the group frame - unicast fallback sent (same cmd_id)` ~1 s after the reply windows, and the node, if it had run the command, acking without moving again.
 7. Regression: MIC_FAIL stays 0, Mode A turnaround 9.3/10.2 ms (unicast bytes identical), `esp_timer` stack minimum above 1700 B (the room code runs on the loop task, not the esp_timer task; check anyway), the F11 stagger (rank x 700 ms) visible in the position uplinks during a room move.
 8. Record the numbers in `docs/project-state.md` section 6 and move this section's limits into section 7.
+
+## 17. Review 2026-12-15 (three Opus reviews) and what was done about it
+
+Reports: `docs/reviews/group-wire-review-a-general.md`, `-b-prior-art.md`, `-c-performance.md`. Each fix below is test-first and mutation-checked; hub suite 1971, node suite 30/30, node fw 1.1.64.
+
+**Fixed (node):**
+- I-1: a group frame whose `cmd_id` is *below* a guard (overtaken, or a forged high id was accepted earlier) is answered ACK_ERROR, so the hub sends the unicast fallback; an *equal* id (a re-pack) stays ACK_OK. A forged 0xFFFFFFFF still holds back later group frames, but visibly.
+- I-4: the epoch window is one-sided and widened by the longest hold (accept `own - 10 s <= epoch_s <= own + 5 s`), so a placed copy that fires after the designed hold is not refused as stale.
+- I-5: no re-acks on the group path (the hub never retries a group counter, so a re-ack could only collide).
+- I-6 (F10): a member that hears only the last copy of a burst still waits for its rank slot.
+- I-7: if the hold timer cannot be created or armed, the held command runs at once and never re-arms (it used to recurse until the stack was gone).
+- N-1: a command older than the one already held is refused and does not pull the cmd_id guard back.
+- P1: the ack slot is met to the microsecond (sleep to within two ticks, spin the rest); a tick early was a quarter of a slot.
+
+**Fixed (hub):**
+- I-2: a group frame the pool or queue refused is sent as the ordinary op to that member at once (same cmd_id), instead of being lost with a log line.
+- I-3: a login resets the hub's belief that the node holds the room key; until the install is acked the member is classified Unicast.
+- I-9: the room key is minted on first use, not at setup (before WiFi, `esp_random()` is only pseudo-random).
+- P3: no room key install on an auto-mode member's wake (it loses the key at every sleep and the install lengthens the wake by 2-3 s), and a failed install is not retried at every beacon (15 min back-off).
+
+**Built (design change, prior-art #1, performance P5/P6): the placed train.** A room command with a start goes out as a train: the Mode B copies go back to back, earliest mark first, with no reply window between them and none after the burst of a mixed room; every member then answers in its rank's slot of ONE window of `listenWindowMs(room size)` that ends `kMotorLeadUs` before the start. The node derives that instant from the authenticated start alone (`groupstagger::ackAtStartUs`), so the rule is the same for a burst member and a placed member, and for a burst-only room it equals the old "burst end + 40 ms + rank x 45 ms". Only the last copy of a train asks the tracker for a response window. A STOP has no start and keeps a window after every copy. Two copies need an air time plus the window guard (about 60 ms) between them and neighbouring grid slots are 46.9 ms apart, so room members are given every OTHER grid slot (`kGridSlotStride = 2`: slot = declaration order x 2, wrapping at the 17th client). Effect: a 6-member Mode B room is one train of about 1 s instead of refused; a 2-member room starts about 1.2 s earlier.
+
+**Consequences to know before the hardware step:**
+- Node grid slots change (0,1 become 0,2) when the hub boots; every node gets its new slot with the GridSync it receives after the hub's first LOGIN, as it does after any hub restart. The two-node production setup is unaffected otherwise.
+- The simulated tracker does not model the response window or the scheduler, so the train's on-air behaviour (copy spacing, the hub going back to receive in time, the staggered acks landing in the window) is verified only against recorders. Hardware step 4 must confirm it; the hub now logs `ack OK from node N ... ms before the planned start` (expect about 370..130 ms for a room of 6, 235..130 ms for 3).
+
+**Not done, by decision (after the first measurements):** P4 (the burst start estimate leaves out listen-window deferrals: log the planned against the actual burst start from the tracker first), P7 (align a mixed room's burst to the Mode B member's mark), P8 (shorter fallback grace, cancel a queued fallback on a late ack), P10 (stagger the end-of-move uplinks by rank), key rotation (I-8, see section 16), and the per-room shared Mode B window (P11, needs a full MAC design pass). The prior-art review's other points: D1's premise is partly wrong (blinds start together because of the start time and the hold, not the key; the key saves airtime in Mode A, about 2.0 s against 3.9 s for 2 blinds and 2.0 s against 11.2 s for 6), and the 130 ms lead does not narrow the spread between blinds (every member has the same supply settle time; it only shifts all of them equally), so measure the drive-edge spread itself first.

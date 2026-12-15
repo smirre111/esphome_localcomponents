@@ -271,6 +271,7 @@ namespace esphome
         if (plan.disp[i] == groupplan::Disp::Placed && r.members[i].queued)
           ack_due = std::max(ack_due, r.members[i].t0_us + in.placed_air_us + in.placed_reply_us);
       }
+      p.start_at_us    = r.start_at_us;
       p.fallback_at_us = ack_due + kFallbackGraceUs;
       p.expire_at_us   = p.fallback_at_us + kPendingKeepUs;
       this->pending_.push_back(std::move(p));
@@ -327,6 +328,14 @@ namespace esphome
                                           }),
                            this->pending_.end());
       return events;
+    }
+
+    int64_t GroupCoordinator::startAtFor(uint32_t key_id, uint32_t fcnt) const
+    {
+      for (const Pending &p : this->pending_)
+        if (p.key_id == key_id && p.fcnt == fcnt)
+          return p.start_at_us;
+      return 0;
     }
 
     const GroupCoordinator::Pending *GroupCoordinator::pending(uint8_t group_id) const

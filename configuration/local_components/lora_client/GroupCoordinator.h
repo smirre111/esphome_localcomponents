@@ -171,6 +171,7 @@ namespace esphome
         uint32_t    fcnt{0};
         uint32_t    key_id{0};
         GroupCommand cmd;
+        int64_t     start_at_us{0};   // the common start (0: none), for the hub's timing log
         int64_t     fallback_at_us{0};
         int64_t     expire_at_us{0};
         bool        fallback_done{false};
@@ -191,6 +192,8 @@ namespace esphome
       // Sends the fallbacks that are due and forgets what is old. Cheap when idle.
       std::vector<Event> tick(int64_t now_us);
       const Pending *pending(uint8_t group_id) const;
+      // The planned start of the command a (key, FCNT) ack answers; 0 when unknown.
+      int64_t startAtFor(uint32_t key_id, uint32_t fcnt) const;
       void clearForTest() { pending_.clear(); }
 
     private:

@@ -488,6 +488,14 @@ int64_t fallbackDue(const GroupCoordinator::Result &r) {
 }
 }  // namespace
 
+TEST_F(Rig, TheStartOfACommandIsKnownByItsKeyAndCounterForTheTimingLog) {
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(coord.startAtFor(r.key_id, r.fcnt), r.start_at_us);
+    EXPECT_NE(r.start_at_us, 0);
+    EXPECT_EQ(coord.startAtFor(r.key_id, r.fcnt + 1), 0) << "another frame";
+}
+
 TEST_F(Rig, AMemberThatAckedTheGroupFrameGetsNoFallbackTheOtherOneDoes) {
     const auto r = coord.command(kRoom, GroupCommand{true, 0.4f, 0});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);

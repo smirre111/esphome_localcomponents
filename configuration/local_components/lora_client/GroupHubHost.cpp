@@ -154,7 +154,17 @@ namespace esphome
 
     bool GroupHubHost::note_ack(uint8_t addr, uint32_t key_id, uint32_t fcnt, bool ok)
     {
-      return this->impl_->coordinator.onAck(addr, key_id, fcnt, ok);
+      const bool ours = this->impl_->coordinator.onAck(addr, key_id, fcnt, ok);
+      if (ours)
+      {
+        // For the hardware measurements: where in its slot window each ack lands, against
+        // the planned start (an ack is due between ~370 ms and ~130 ms before it).
+        const int64_t start = this->impl_->coordinator.startAtFor(key_id, fcnt);
+        ESP_LOGI(kGroupTag, "ack %s from node %u for group frame %u, %lld ms before the planned start",
+                 ok ? "OK" : "ERROR", (unsigned) addr, (unsigned) fcnt,
+                 (long long) (start != 0 ? (start - esp_timer_get_time()) / 1000 : 0));
+      }
+      return ours;
     }
 
     void GroupHubHost::clearForTest() { this->impl_->coordinator.clearForTest(); }
