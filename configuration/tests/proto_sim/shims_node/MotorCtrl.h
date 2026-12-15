@@ -1,6 +1,7 @@
 // Stub MotorCtrl — captures the calls CmdDispatcher.cpp makes so tests
 // can inspect "what would the motor have done?" without any GPIO/PWM/ADC.
 #pragma once
+#include <vector>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <common.h>
@@ -29,6 +30,8 @@ public:
     // Mirrors production: the restored position must also land in state_,
     // which is what the wake beacon reads.
     void  restorePosition()                         { state_.position_ = restore_to_; }
+    void  staggerPositionPublish(uint8_t rank)      { stagger_ranks_.push_back(rank); }
+    std::vector<uint8_t> stagger_ranks_;
     void  set_restore_value(float p)                { restore_to_ = p; }
     void  setRollGeometry(float axle, float thick, float height) {
         axle_  = axle;

@@ -8564,6 +8564,34 @@ TEST_F(RoomGroup, AnAckOfASingleCopyIsNotStaggered) {
     EXPECT_EQ(disp.getReplyNotBeforeUs(), 0);
 }
 
+// F11: a room command's move staggers the first in-move publish by the member's rank.
+TEST_F(RoomGroup, AGroupCommandThatMovesTheBlindStaggersItsPublishByRank) {
+    joinGroup();   // this member is rank 1
+    feed(group_cover(101, /*cmd_id=*/7));
+    ASSERT_EQ(moves(), 1u);
+    ASSERT_EQ(mot.stagger_ranks_.size(), 1u);
+    EXPECT_EQ(mot.stagger_ranks_[0], 1u);
+    feed(group_cover(101, /*cmd_id=*/7));   // another copy: acked, not run, no second stagger
+    EXPECT_EQ(mot.stagger_ranks_.size(), 1u);
+}
+
+TEST_F(RoomGroup, AHeldCommandStaggersAtItsReleaseNotAtAccept) {
+    joinHeld();
+    feedNow(group_cover_start(101, /*cmd_id=*/7, /*stamp_round=*/100, /*rounds_ahead=*/1));
+    EXPECT_TRUE(mot.stagger_ranks_.empty()) << "nothing moves at accept";
+    proto_sim_timer_advance_us(1'700'000);
+    proto_sim_timer_fire_all();
+    ASSERT_EQ(moves(), 1u);
+    ASSERT_EQ(mot.stagger_ranks_.size(), 1u);
+    EXPECT_EQ(mot.stagger_ranks_[0], 1u);
+}
+
+TEST_F(RoomGroup, ARefusedGroupCommandStaggersNothing) {
+    joinGroup();
+    feed(group_cover(101, /*cmd_id=*/0));   // no identity: refused
+    EXPECT_TRUE(mot.stagger_ranks_.empty());
+}
+
 TEST(GroupStagger, ASlottedReplySkipsTheRandomBackoffOnlyWhileTheSlotIsRecent) {
     using groupstagger::replyIsSlotted;
     EXPECT_FALSE(replyIsSlotted(0, 1'000'000)) << "no hold was ever set";
