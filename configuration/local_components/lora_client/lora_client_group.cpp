@@ -61,6 +61,26 @@ namespace esphome
                  : this->send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, operation, 0.0f);
     }
 
+    bool LORAListener::group_send_fallback(bool is_position, float position, int32_t operation,
+                                           uint32_t cmd_id, uint32_t floor_fcnt)
+    {
+      // Any cover op of this node's own that is still alive was issued after the room
+      // command (the purge forgot the older ones) and is what the blind should do.
+      if ((this->ctl_cmd_.kind == ControlCommand::Kind::COVER && this->ctl_busy_()) ||
+          this->ctl_queue_.hasCover())
+        return false;
+      deliverypolicy::ControlCmd c{};
+      c.is_cover     = true;
+      c.covop_case   = is_position ? LORA_COVER_OPERATION__COVOP_POSITION
+                                   : LORA_COVER_OPERATION__COVOP_OPERATION;
+      c.operation    = is_position ? 0 : operation;
+      c.position     = is_position ? position : 0.0f;
+      c.forced_cmd_id = cmd_id;
+      c.floor_fcnt   = floor_fcnt;
+      c.keep_session = true;
+      return this->ctl_submit_(c);
+    }
+
     void LORAListener::group_purge_cover_op(uint32_t cmd_id)
     {
       // A cover op waiting behind the one in flight is simply forgotten.

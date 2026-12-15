@@ -109,6 +109,14 @@ namespace esphome
         return l != nullptr && l->group_send_cover_op(cmd.is_position, cmd.position, cmd.operation);
       }
 
+      bool sendFallback(uint8_t member, const GroupCommand &cmd, uint32_t cmd_id,
+                        uint32_t floor_fcnt) override
+      {
+        LORAListener *l = LORAListener::by_address(member);
+        return l != nullptr && l->group_send_fallback(cmd.is_position, cmd.position, cmd.operation,
+                                                      cmd_id, floor_fcnt);
+      }
+
       std::vector<uint8_t> members_;   // the room being commanded (set by command())
     };
 
@@ -121,6 +129,23 @@ namespace esphome
     }
 
     GroupHost &GroupHubHost::host() { return *this->impl_; }
+
+    bool GroupHubHost::note_ack(uint8_t addr, uint32_t key_id, uint32_t fcnt, bool ok)
+    {
+      return this->impl_->coordinator.onAck(addr, key_id, fcnt, ok);
+    }
+
+    void GroupHubHost::clearForTest() { this->impl_->coordinator.clearForTest(); }
+
+    void GroupHubHost::tick()
+    {
+      Impl &im = *this->impl_;
+      for (const GroupCoordinator::Event &e : im.coordinator.tick(esp_timer_get_time()))
+        ESP_LOGW(kGroupTag, "room %u cmd %u: node %u did not confirm the group frame — %s",
+                 (unsigned) e.group_id, (unsigned) e.cmd_id, (unsigned) e.addr,
+                 e.queued ? "unicast fallback sent (same cmd_id)"
+                          : "no fallback (it has a newer command of its own, or sleeps)");
+    }
 
     GroupCoordinator::Result GroupHubHost::command(uint8_t group_id, const GroupCommand &cmd)
     {

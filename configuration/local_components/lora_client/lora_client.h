@@ -154,6 +154,9 @@ namespace esphome
       int32_t  operation{0};
       float    position{0.0f};
       int32_t  sysop{0};         // ClientOperation value when kind == SYSOP
+      // A room command's unicast fallback (see deliverypolicy::ControlCmd).
+      uint32_t floor_fcnt{0};
+      bool     keep_session{false};
       // Security review finding 1: a cover op / sysop issued while
       // relogin_pending is true would otherwise pack plaintext (session not
       // confirmed yet) and get stored — then every retry is rejected by the
@@ -632,6 +635,12 @@ namespace esphome
                                   const mac2::FrameSeal &seal);
       // The ordinary tracked cover op (a member without the room key).
       bool      group_send_cover_op(bool is_position, float position, int32_t operation);
+      // The room command's fallback: the same op under the command's own cmd_id, with the
+      // group counter floor, keeping the session if unanswered. False (nothing sent) when
+      // this node has a cover op of its own in flight or waiting -- it is newer than the
+      // room command, and the fallback must not replace it -- or the node sleeps.
+      bool      group_send_fallback(bool is_position, float position, int32_t operation,
+                                    uint32_t cmd_id, uint32_t floor_fcnt);
       // A room command supersedes this node's cover op that is still being delivered
       // or waiting (review F9): the ladder stops, the queued frame is dropped, a cover
       // op waiting behind it is forgotten. A sysop is never touched.

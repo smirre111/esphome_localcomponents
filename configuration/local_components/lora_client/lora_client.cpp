@@ -1,6 +1,7 @@
 // lora_client.cpp -- the LORAListener: ESPHome component, application,
 // delivery and session (see local_components/README.md for the split).
 #include "lora_client_internal.h"
+#include "esphome/components/lora_client/GroupHubHost.h"
 
 namespace esphome
 {
@@ -643,6 +644,8 @@ namespace esphome
     {
       this->refresh_sleep_status_();
       this->set_interval("sleep_status_net", 60000, [this]() { this->refresh_sleep_status_(); });
+      // The room command's unicast fallbacks (idempotent: every listener may call it).
+      this->set_interval("group_tick", 500, []() { GroupHubHost::hub().tick(); });
     }
 
 
@@ -718,7 +721,8 @@ namespace esphome
         // number in this node's session space is a different frame.
         if (msg->ack->key_id == 0)
           this->handle_command_ack_(msg->ack->ack_fcnt, msg->ack->status);
-        else
+        else if (!GroupHubHost::hub().note_ack(this->short_address_, msg->ack->key_id, msg->ack->ack_fcnt,
+                                             msg->ack->status == ACK_STATUS__ACK_OK))
           ESP_LOGW(TAG, "[%s] group ack (key %08x, FCNT %u) and no group command pending",
                    this->get_name().c_str(), (unsigned) msg->ack->key_id, (unsigned) msg->ack->ack_fcnt);
       }

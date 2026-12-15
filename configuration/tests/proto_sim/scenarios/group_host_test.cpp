@@ -44,6 +44,7 @@ struct Probe : LORAClient {
     using esphome::lora_tracker::LORAListener::ctl_queue_;
     using esphome::lora_tracker::LORAListener::last_sleep_epoch_;
     using esphome::lora_tracker::LORAListener::node_mode_;
+    using esphome::lora_tracker::LORAListener::dispatch_mac_payload_;
 };
 
 struct Rig {
@@ -55,6 +56,7 @@ struct Rig {
 
     Rig() {
         esphome::lora_tracker::LORAListener::reset_onboarding_gate_for_test();
+        GroupHubHost::hub().clearForTest();
         esphome::shim_hooks::set_active_clock(&clock);
         esphome::shim_hooks::reset_nvs();
         esphome::lora_tracker::shim_hooks::set_active_radio(&radio);
@@ -366,4 +368,164 @@ TEST(GroupHost, AFirstPlacedCopyIsNeverOnAMarkThatHasAlreadyPassed) {
     ASSERT_EQ(res.members.size(), 2u);
     ASSERT_EQ(res.members[1].disp, gp::Disp::Placed);
     EXPECT_GE(res.members[1].t0_us, now);
+}
+
+// ---- completion and the unicast fallback (concept D12) ----------------------------------
+
+namespace {
+// The hub clock instant the fallback of `res` is due, for a Mode A room.
+int64_t fallbackDue(const GroupCoordinator::Result &res) {
+    return res.start_at_us - gp::kMotorLeadUs + esphome::lora_tracker::kFallbackGraceUs;
+}
+// A node's ack for a group frame, as the listener's uplink handler receives it.
+void groupAck(Probe &p, const GroupCoordinator::Result &res, bool ok = true) {
+    hubframes::UpAck ack;
+    ack.ack_fcnt = res.fcnt;
+    ack.key_id   = res.key_id;
+    ack.status   = ok ? ACK_STATUS__ACK_OK : ACK_STATUS__ACK_ERROR;
+    hubframes::Up up;
+    up.proto_case = hubframes::UL_ACK;
+    up.ack        = &ack;
+    p.dispatch_mac_payload_(&up);
+}
+}  // namespace
+
+TEST(GroupHost, ANodeThatNeverAnsweredGetsTheOrdinaryCoverOpUnderTheRoomCommandsId) {
+    Rig r;
+    proto_sim_timer_advance_us(5'000'000);
+    const auto res = r.send(kOpen);
+    ASSERT_EQ(res.status, GroupCoordinator::Status::Sent);
+    groupAck(r.a, res);   // node 17 answered, node 18 did not
+    r.tracker.superseded.clear();
+
+    proto_sim_timer_advance_us(fallbackDue(res) - esp_timer_get_time() - 1);
+    GroupHubHost::hub().tick();
+    EXPECT_FALSE(r.b.awaitingAck()) << "not before the grace is over";
+
+    proto_sim_timer_advance_us(1);
+    GroupHubHost::hub().tick();
+    EXPECT_FALSE(r.a.awaitingAck()) << "the node that answered is left alone";
+    ASSERT_TRUE(r.b.awaitingAck());
+    EXPECT_EQ(r.b.ctl_cmd_.generation, res.cmd_id) << "the same identity as the group frame";
+    EXPECT_EQ(r.b.ctl_cmd_.floor_fcnt, res.fcnt);
+    EXPECT_TRUE(r.b.ctl_cmd_.keep_session) << "giving up must not tear the session down";
+    EXPECT_EQ(r.b.ctl_cmd_.covop_case, LORA_COVER_OPERATION__COVOP_OPERATION);
+    EXPECT_EQ(r.b.ctl_cmd_.operation, COV_OPERATION__CMD_OPEN);
+}
+
+TEST(GroupHost, AnAckOfAnotherKeyOrCounterDoesNotConfirmTheRoomCommand) {
+    Rig r;
+    proto_sim_timer_advance_us(5'000'000);
+    auto res = r.send(kOpen);
+    auto other = res; other.fcnt = res.fcnt + 1;
+    groupAck(r.a, other);
+    other = res; other.key_id = res.key_id + 1;
+    groupAck(r.a, other);
+    proto_sim_timer_advance_us(fallbackDue(res) - esp_timer_get_time());
+    GroupHubHost::hub().tick();
+    EXPECT_TRUE(r.a.awaitingAck());
+    EXPECT_TRUE(r.b.awaitingAck());
+}
+
+TEST(GroupHost, AGroupAckNeverTouchesANodesOwnCommandInFlight) {
+    Rig r;
+    proto_sim_timer_advance_us(5'000'000);
+    const auto res = r.send(kOpen);
+    ASSERT_TRUE(r.a.send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, COV_OPERATION__CMD_CLOSE, 0));
+    ASSERT_TRUE(r.a.awaitingAck());
+    groupAck(r.a, res);
+    EXPECT_TRUE(r.a.awaitingAck()) << "the ack was the group frame's, not the unicast op's";
+}
+
+TEST(GroupHost, ANodeWithACoverOpOfItsOwnIsNotOverwrittenByTheFallback) {
+    Rig r;
+    proto_sim_timer_advance_us(5'000'000);
+    const auto res = r.send(kOpen);
+    // After the room command, the user moves blind 18 alone: that is newer.
+    ASSERT_TRUE(r.b.send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, COV_OPERATION__CMD_CLOSE, 0));
+    const uint32_t own = r.b.ctl_cmd_.generation;
+    EXPECT_GT(own, res.cmd_id);
+    proto_sim_timer_advance_us(fallbackDue(res) - esp_timer_get_time());
+    GroupHubHost::hub().tick();
+    EXPECT_EQ(r.b.ctl_cmd_.generation, own);
+    EXPECT_EQ(r.b.ctl_cmd_.operation, COV_OPERATION__CMD_CLOSE) << "the user's later command stands";
+    EXPECT_FALSE(r.b.ctl_cmd_.keep_session);
+}
+
+TEST(GroupHost, AWholeRoomThatAnsweredNeedsNoFallback) {
+    Rig r;
+    proto_sim_timer_advance_us(5'000'000);
+    const auto res = r.send(kOpen);
+    groupAck(r.a, res);
+    groupAck(r.b, res);
+    proto_sim_timer_advance_us(fallbackDue(res) - esp_timer_get_time() + 1'000'000);
+    const size_t before = r.tracker.sent_raw.size();
+    GroupHubHost::hub().tick();
+    EXPECT_EQ(r.tracker.sent_raw.size(), before);
+    EXPECT_FALSE(r.a.awaitingAck());
+    EXPECT_FALSE(r.b.awaitingAck());
+}
+
+TEST(GroupHost, AnErrorAckDoesNotConfirmTheRoomCommand) {
+    Rig r;
+    proto_sim_timer_advance_us(5'000'000);
+    const auto res = r.send(kOpen);
+    groupAck(r.a, res, /*ok=*/false);
+    groupAck(r.b, res);
+    proto_sim_timer_advance_us(fallbackDue(res) - esp_timer_get_time());
+    GroupHubHost::hub().tick();
+    EXPECT_TRUE(r.a.awaitingAck()) << "heard and refused: it still needs the ordinary op";
+    EXPECT_FALSE(r.b.awaitingAck());
+}
+
+TEST(GroupHost, AFallbackIsSkippedWhileACoverOpWaitsBehindASysop) {
+    Rig r;
+    proto_sim_timer_advance_us(5'000'000);
+    const auto res = r.send(kOpen);
+    r.b.sendDebugSysop(CLIENT_OPERATION__CMD_DEBUG_IDLE_CURRENT_ON);
+    ASSERT_TRUE(r.b.send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, COV_OPERATION__CMD_CLOSE, 0));
+    ASSERT_TRUE(r.b.ctl_queue_.hasCover());
+    groupAck(r.a, res);
+    proto_sim_timer_advance_us(fallbackDue(res) - esp_timer_get_time());
+    GroupHubHost::hub().tick();
+    EXPECT_TRUE(r.b.ctl_queue_.hasCover());
+    EXPECT_EQ(r.b.ctl_queue_.size(), 1u);
+    EXPECT_EQ(r.b.ctl_queue_.q[0].operation, COV_OPERATION__CMD_CLOSE) << "the later op was not replaced";
+    EXPECT_EQ(r.b.ctl_queue_.q[0].forced_cmd_id, 0u);
+}
+
+TEST(GroupHost, TheOperationOfAnOperationCommandIsWhatTheFallbackCarries) {
+    Rig r;
+    proto_sim_timer_advance_us(5'000'000);
+    const auto res = r.send(GroupCommand{false, 0, COV_OPERATION__CMD_CLOSE});
+    groupAck(r.a, res);
+    proto_sim_timer_advance_us(fallbackDue(res) - esp_timer_get_time());
+    GroupHubHost::hub().tick();
+    ASSERT_TRUE(r.b.awaitingAck());
+    EXPECT_EQ(r.b.ctl_cmd_.operation, COV_OPERATION__CMD_CLOSE);
+}
+
+TEST(GroupHost, ThePositionOfAPositionCommandIsWhatTheFallbackCarries) {
+    Rig r;
+    proto_sim_timer_advance_us(5'000'000);
+    const auto res = r.send(GroupCommand{true, 0.35f, 0});
+    groupAck(r.a, res);
+    proto_sim_timer_advance_us(fallbackDue(res) - esp_timer_get_time());
+    GroupHubHost::hub().tick();
+    ASSERT_TRUE(r.b.awaitingAck());
+    EXPECT_EQ(r.b.ctl_cmd_.covop_case, LORA_COVER_OPERATION__COVOP_POSITION);
+    EXPECT_FLOAT_EQ(r.b.ctl_cmd_.position, 0.35f);
+}
+
+TEST(GroupHost, AFallbackThatGoesUnansweredKeepsTheSession) {
+    Rig r;
+    proto_sim_timer_advance_us(5'000'000);
+    const auto res = r.send(kOpen);
+    groupAck(r.a, res);
+    proto_sim_timer_advance_us(fallbackDue(res) - esp_timer_get_time());
+    GroupHubHost::hub().tick();
+    ASSERT_TRUE(r.b.awaitingAck());
+    for (int i = 0; i < 40; ++i) r.clock.tick(5000);   // the whole ladder, unanswered
+    EXPECT_FALSE(r.b.awaitingAck()) << "precondition: the ladder gave up";
+    EXPECT_TRUE(r.b.login_state_for_test().confirmed) << "FailKeep: the node may have run it and be deaf";
 }

@@ -83,7 +83,20 @@ namespace esphome
                               uint32_t supersede_key, uint32_t supersede_gen,
                               const mac2::FrameSeal &seal) = 0;
       virtual bool sendUnicast(uint8_t member, const GroupCommand &cmd) = 0;
+      // The unicast fallback for a member that never confirmed the group frame (D12): the
+      // ordinary cover op under the room command's own `cmd_id` (a node that already ran the
+      // group command acks it and does not move) and carrying `floor_fcnt`. It must not
+      // tear the member's session down when it goes unanswered (FailKeep): a node that ran
+      // the command and lost its ack is deaf while its motor runs. False: not sent (the
+      // member has a newer cover op of its own, or sleeps).
+      virtual bool sendFallback(uint8_t member, const GroupCommand &cmd, uint32_t cmd_id,
+                                uint32_t floor_fcnt) = 0;
     };
+
+    // How long after the last expected ack the fallback goes out, and how long the
+    // completion record is kept for a late ack.
+    static constexpr int64_t kFallbackGraceUs = 1'000'000;
+    static constexpr int64_t kPendingKeepUs   = 60'000'000;
 
     // Group supersession keys live above the node addresses (1..254).
     static constexpr uint32_t kGroupSupersedeBase = 0x100;
@@ -126,9 +139,52 @@ namespace esphome
 
       Result command(uint8_t group_id, const GroupCommand &cmd);
 
+      // ---- completion (what each group-framed member answered, and the fallback) ----
+      //
+      // One record per room: a newer command for the room replaces it (its fallback is
+      // never sent: the newer command is what the room should do).
+      struct PendingMember
+      {
+        uint8_t addr{0};
+        bool    expected{false};   // got the group frame (burst or placed copy) queued
+        bool    acked{false};      // answered ACK_OK for THIS command's (key, FCNT)
+        bool    refused{false};    // answered with an error: heard, will not run it
+        bool    fallback{false};   // the unicast fallback was queued
+        bool    fallback_skipped{false};   // not queued (newer own op, or asleep)
+      };
+      struct Pending
+      {
+        uint8_t     group_id{0};
+        uint32_t    cmd_id{0};
+        uint32_t    fcnt{0};
+        uint32_t    key_id{0};
+        GroupCommand cmd;
+        int64_t     fallback_at_us{0};
+        int64_t     expire_at_us{0};
+        bool        fallback_done{false};
+        std::vector<PendingMember> members;
+      };
+      // What tick() did, for the host to log.
+      struct Event
+      {
+        uint8_t  group_id{0};
+        uint8_t  addr{0};
+        uint32_t cmd_id{0};
+        bool     queued{false};   // the fallback was queued (else skipped)
+      };
+
+      // An ack from `addr` for (key_id, fcnt). True when it belongs to a pending room
+      // command (whether or not it changed anything); false for any other ack.
+      bool onAck(uint8_t addr, uint32_t key_id, uint32_t fcnt, bool ok);
+      // Sends the fallbacks that are due and forgets what is old. Cheap when idle.
+      std::vector<Event> tick(int64_t now_us);
+      const Pending *pending(uint8_t group_id) const;
+      void clearForTest() { pending_.clear(); }
+
     private:
       GroupHost &host_;
       uint8_t    hub_addr_;
+      std::vector<Pending> pending_;
     };
   }  // namespace lora_tracker
 }  // namespace esphome

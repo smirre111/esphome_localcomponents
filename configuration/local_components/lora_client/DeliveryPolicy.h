@@ -327,6 +327,13 @@ struct ControlCmd
     int32_t  operation;    // cover: CovOperation
     float    position;     // cover: 0..1
     int32_t  sysop;        // sysop: ClientOperation
+    // A room command's unicast fallback (group concept D12): the cover op goes out under
+    // the ROOM command's cmd_id (0 = draw a fresh one, every other op), carries the group
+    // counter floor, and giving up keeps the session (the node may have run the group
+    // frame and be deaf while its motor runs). Zero-initialised by every brace init above.
+    uint32_t forced_cmd_id;
+    uint32_t floor_fcnt;
+    bool     keep_session;
 };
 
 enum class ControlAdmit : uint8_t

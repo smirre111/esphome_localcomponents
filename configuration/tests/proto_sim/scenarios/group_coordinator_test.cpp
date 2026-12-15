@@ -91,6 +91,13 @@ struct FakeHost : GroupHost {
         sent.push_back(x);
         return accept;
     }
+    struct Fb { uint8_t member; GroupCommand cmd; uint32_t cmd_id, floor; };
+    std::vector<Fb> fallbacks;
+    bool fallback_ok{true};
+    bool sendFallback(uint8_t m, const GroupCommand &c, uint32_t id, uint32_t floor) override {
+        fallbacks.push_back({m, c, id, floor});
+        return fallback_ok;
+    }
     int count(Sent::Kind k) const {
         int n = 0;
         for (const auto &s : sent) n += s.kind == k;
@@ -403,4 +410,159 @@ TEST_F(Rig, APlacedCopyWaitsForTheTrackersFullResponseWindowAfterTheBurst) {
     const int64_t burst_end = host.now + 20'000 + 16 * 88'000 + 70'000;
     ASSERT_EQ(host.count(Sent::Placed), 1);
     EXPECT_GE(host.sent[1].t0, burst_end + 400'000);
+}
+
+// ---- completion: acks by (key, FCNT), and the fallback (concept D12) ------------------
+
+namespace {
+// What the last unacked burst copy's replies are over by, plus the grace: when the fallback is due.
+int64_t fallbackDue(const GroupCoordinator::Result &r) {
+    return r.start_at_us - groupplan::kMotorLeadUs + kFallbackGraceUs;
+}
+}  // namespace
+
+TEST_F(Rig, AMemberThatAckedTheGroupFrameGetsNoFallbackTheOtherOneDoes) {
+    const auto r = coord.command(kRoom, GroupCommand{true, 0.4f, 0});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    EXPECT_TRUE(coord.onAck(17, r.key_id, r.fcnt, true));
+    EXPECT_TRUE(coord.tick(fallbackDue(r) - 1).empty()) << "not before the grace is over";
+    EXPECT_TRUE(host.fallbacks.empty());
+
+    const auto ev = coord.tick(fallbackDue(r));
+    ASSERT_EQ(ev.size(), 1u);
+    EXPECT_EQ(ev[0].addr, 18);
+    EXPECT_TRUE(ev[0].queued);
+    ASSERT_EQ(host.fallbacks.size(), 1u);
+    const auto &f = host.fallbacks[0];
+    EXPECT_EQ(f.member, 18);
+    EXPECT_EQ(f.cmd_id, r.cmd_id) << "the same identity: a node that ran the group frame acks and stays put";
+    EXPECT_EQ(f.floor, r.fcnt) << "the group counter at issue";
+    EXPECT_TRUE(f.cmd.is_position);
+    EXPECT_FLOAT_EQ(f.cmd.position, 0.4f);
+    EXPECT_TRUE(coord.tick(fallbackDue(r) + 5'000'000).empty()) << "once only";
+    EXPECT_EQ(host.fallbacks.size(), 1u);
+}
+
+TEST_F(Rig, WhenEveryMemberAckedThereIsNoFallbackAtAll) {
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    EXPECT_TRUE(coord.onAck(17, r.key_id, r.fcnt, true));
+    EXPECT_TRUE(coord.onAck(18, r.key_id, r.fcnt, true));
+    EXPECT_TRUE(coord.tick(fallbackDue(r) + 1'000'000).empty());
+    EXPECT_TRUE(host.fallbacks.empty());
+}
+
+TEST_F(Rig, AnAckCountsOnlyUnderTheCommandsKeyAndCounter) {
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    // The same number in another key's space, or another number in this key's, is not it.
+    EXPECT_FALSE(coord.onAck(17, r.key_id + 1, r.fcnt, true));
+    EXPECT_FALSE(coord.onAck(17, r.key_id, r.fcnt + 1, true));
+    // A node that is not in the room, or that was not sent the frame, is not it either.
+    EXPECT_FALSE(coord.onAck(99, r.key_id, r.fcnt, true));
+    EXPECT_EQ(coord.tick(fallbackDue(r)).size(), 2u) << "so both still get their fallback";
+}
+
+TEST_F(Rig, ANodeThatRefusedTheGroupFrameGetsTheFallbackToo) {
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_CLOSE});
+    EXPECT_TRUE(coord.onAck(17, r.key_id, r.fcnt, false));   // heard, will not run it
+    EXPECT_TRUE(coord.onAck(18, r.key_id, r.fcnt, true));
+    const auto ev = coord.tick(fallbackDue(r));
+    ASSERT_EQ(ev.size(), 1u);
+    EXPECT_EQ(ev[0].addr, 17);
+    EXPECT_TRUE(coord.pending(kRoom)->members[0].refused);
+}
+
+TEST_F(Rig, ANewerRoomCommandReplacesTheOldOnesFallback) {
+    const auto a = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    const auto b = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_CLOSE});
+    EXPECT_FALSE(coord.onAck(17, a.key_id, a.fcnt, true)) << "the old command is no longer tracked";
+    EXPECT_TRUE(coord.onAck(17, b.key_id, b.fcnt, true));
+    const auto ev = coord.tick(fallbackDue(b) + 10'000'000);
+    ASSERT_EQ(ev.size(), 1u);
+    ASSERT_EQ(host.fallbacks.size(), 1u);
+    EXPECT_EQ(host.fallbacks[0].cmd_id, b.cmd_id) << "only the newer command is ever retried";
+    EXPECT_EQ(host.fallbacks[0].cmd.operation, COV_OPERATION__CMD_CLOSE);
+}
+
+TEST_F(Rig, ARefusedCommandKeepsTheOlderOnesRecord) {
+    const auto a = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    // No wall clock: refused before anything is drawn, and the older record stays.
+    host.clock = false;
+    EXPECT_EQ(coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_CLOSE}).status,
+              GroupCoordinator::Status::NoClock);
+    ASSERT_NE(coord.pending(kRoom), nullptr);
+    EXPECT_EQ(coord.pending(kRoom)->cmd_id, a.cmd_id);
+}
+
+TEST_F(Rig, OnlyMembersTheGroupFrameWasQueuedForCanBeRetried) {
+    host.members[18].awake = false;                      // asleep: not reached at all
+    host.members[17].key_installed = 0;                  // no key: the ordinary op, not a group frame
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    // No group frame went to anybody, so there is nothing to confirm.
+    EXPECT_EQ(coord.pending(kRoom), nullptr);
+    EXPECT_TRUE(coord.tick(r.start_at_us + 100'000'000).empty());
+}
+
+TEST_F(Rig, AFrameTheHostRefusedToQueueIsNotWaitedFor) {
+    host.accept = false;
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    EXPECT_TRUE(coord.tick(fallbackDue(r) + 1).empty()) << "it never went out, and was reported not queued";
+}
+
+TEST_F(Rig, AFallbackTheHostDeclinesIsReportedAsSkipped) {
+    host.fallback_ok = false;   // the node has a newer cover op of its own
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    const auto ev = coord.tick(fallbackDue(r));
+    ASSERT_EQ(ev.size(), 2u);
+    EXPECT_FALSE(ev[0].queued);
+    EXPECT_TRUE(coord.pending(kRoom)->members[0].fallback_skipped);
+    EXPECT_FALSE(coord.pending(kRoom)->members[0].fallback);
+}
+
+TEST_F(Rig, ALateAckAfterTheFallbackStillCountsAndTheRecordExpires) {
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    coord.tick(fallbackDue(r));
+    EXPECT_TRUE(coord.onAck(17, r.key_id, r.fcnt, true));
+    EXPECT_TRUE(coord.pending(kRoom)->members[0].acked);
+    coord.tick(fallbackDue(r) + kPendingKeepUs - 1);
+    EXPECT_NE(coord.pending(kRoom), nullptr);
+    coord.tick(fallbackDue(r) + kPendingKeepUs);
+    EXPECT_EQ(coord.pending(kRoom), nullptr);
+    EXPECT_FALSE(coord.onAck(17, r.key_id, r.fcnt, true));
+}
+
+TEST_F(Rig, TheFallbackOfAModeBRoomWaitsForTheLastPlacedCopysReplies) {
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(4);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    const int64_t last = r.members[1].t0_us + 70'000 + 400'000;
+    EXPECT_TRUE(coord.tick(last + kFallbackGraceUs - 1).empty());
+    EXPECT_EQ(coord.tick(last + kFallbackGraceUs).size(), 2u);
+}
+
+TEST_F(Rig, AStopIsRetriedToo) {
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    ASSERT_NE(coord.pending(kRoom), nullptr);
+    EXPECT_EQ(coord.tick(coord.pending(kRoom)->fallback_at_us).size(), 2u);
+    EXPECT_EQ(host.fallbacks[0].cmd.operation, COV_OPERATION__CMD_STOP);
+}
+
+TEST_F(Rig, AnAckFromAMemberThatWasNeverSentTheFrameIsNotOurs) {
+    host.members[18].awake = false;   // asleep: no frame queued for it
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_NE(coord.pending(kRoom), nullptr);
+    EXPECT_FALSE(coord.onAck(18, r.key_id, r.fcnt, true));
+    EXPECT_TRUE(coord.onAck(17, r.key_id, r.fcnt, true));
+}
+
+TEST_F(Rig, AMemberOnTheOrdinaryOpIsNotChasedByTheGroupFallback) {
+    host.members[18].key_installed = 0;   // no key: gets the ordinary op instead
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(host.count(Sent::Unicast), 1);
+    const auto ev = coord.tick(fallbackDue(r));
+    ASSERT_EQ(ev.size(), 1u);
+    EXPECT_EQ(ev[0].addr, 17);
 }

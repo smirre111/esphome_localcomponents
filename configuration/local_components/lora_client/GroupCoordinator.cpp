@@ -202,7 +202,95 @@ namespace esphome
           r.members[i].queued = this->host_.sendUnicast(addrs[i], cmd);
         }
       }
+
+      // ---- completion record: who must answer, and when the fallback is due ----------
+      this->pending_.erase(std::remove_if(this->pending_.begin(), this->pending_.end(),
+                                          [group_id](const Pending &p) { return p.group_id == group_id; }),
+                           this->pending_.end());
+      if (!group_frame)
+        return r;
+      int64_t ack_due = now;
+      if (plan.burst > 0)
+        ack_due = std::max(ack_due, in.burst_air_end_us + in.burst_reply_us);
+      Pending p;
+      p.group_id = group_id;
+      p.cmd_id   = r.cmd_id;
+      p.fcnt     = r.fcnt;
+      p.key_id   = r.key_id;
+      p.cmd      = cmd;
+      p.members.resize(addrs.size());
+      for (size_t i = 0; i < addrs.size(); ++i)
+      {
+        p.members[i].addr = addrs[i];
+        const bool framed = plan.disp[i] == groupplan::Disp::Burst || plan.disp[i] == groupplan::Disp::Placed;
+        p.members[i].expected = framed && r.members[i].queued;
+        if (plan.disp[i] == groupplan::Disp::Placed && r.members[i].queued)
+          ack_due = std::max(ack_due, r.members[i].t0_us + in.placed_air_us + in.placed_reply_us);
+      }
+      p.fallback_at_us = ack_due + kFallbackGraceUs;
+      p.expire_at_us   = p.fallback_at_us + kPendingKeepUs;
+      this->pending_.push_back(std::move(p));
       return r;
+    }
+
+    bool GroupCoordinator::onAck(uint8_t addr, uint32_t key_id, uint32_t fcnt, bool ok)
+    {
+      for (Pending &p : this->pending_)
+      {
+        // The group counter is its own number space: only the key id says which command
+        // an FCNT belongs to (the same number under a session key is a different frame).
+        if (p.key_id != key_id || p.fcnt != fcnt)
+          continue;
+        for (PendingMember &m : p.members)
+        {
+          if (m.addr != addr || !m.expected)
+            continue;
+          if (ok)
+            m.acked = true;
+          else
+            m.refused = true;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    std::vector<GroupCoordinator::Event> GroupCoordinator::tick(int64_t now_us)
+    {
+      std::vector<Event> events;
+      for (Pending &p : this->pending_)
+      {
+        if (p.fallback_done || now_us < p.fallback_at_us)
+          continue;
+        p.fallback_done = true;
+        for (PendingMember &m : p.members)
+        {
+          if (!m.expected || m.acked)
+            continue;
+          Event e;
+          e.group_id = p.group_id;
+          e.addr     = m.addr;
+          e.cmd_id   = p.cmd_id;
+          e.queued   = this->host_.sendFallback(m.addr, p.cmd, p.cmd_id, p.fcnt);
+          m.fallback         = e.queued;
+          m.fallback_skipped = !e.queued;
+          events.push_back(e);
+        }
+      }
+      this->pending_.erase(std::remove_if(this->pending_.begin(), this->pending_.end(),
+                                          [now_us](const Pending &p) {
+                                            return p.fallback_done && now_us >= p.expire_at_us;
+                                          }),
+                           this->pending_.end());
+      return events;
+    }
+
+    const GroupCoordinator::Pending *GroupCoordinator::pending(uint8_t group_id) const
+    {
+      for (const Pending &p : this->pending_)
+        if (p.group_id == group_id)
+          return &p;
+      return nullptr;
     }
   }  // namespace lora_tracker
 }  // namespace esphome

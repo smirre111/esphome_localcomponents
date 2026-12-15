@@ -46,6 +46,7 @@ namespace esphome
           covop.covop_case = LORA_COVER_OPERATION__COVOP_OPERATION;
           covop.operation  = static_cast<CovOperation>(this->ctl_cmd_.operation);
         }
+        covop.floor_fcnt     = this->ctl_cmd_.floor_fcnt;
         op_message.operation = &covop;
       }
       // Encrypt the command in-session (CTR + CMAC) so the downlink op is
@@ -106,7 +107,9 @@ namespace esphome
       req.policy      = deliverypolicy::controlPolicy(
           this->ctl_cmd_.kind == TrackedOpKind::COVER, this->ctl_cmd_.sysop,
           CLIENT_OPERATION__CMD_SLEEP, CLIENT_OPERATION__CMD_OTA);
-      req.encode  = [this](bool, uint32_t *, const DeliveryRequest::FrameFn &frame) {
+      if (this->ctl_cmd_.keep_session)
+        req.policy.give_up = deliverypolicy::GiveUpAction::FailKeep;
+      req.encode = [this](bool, uint32_t *, const DeliveryRequest::FrameFn &frame) {
         return this->encode_ctl_(frame);
       };
       req.place        = [this](const MacFrame &f, const DeliveryAttempt &a) { this->place_ctl_(f, a); };
@@ -242,7 +245,9 @@ namespace esphome
       // comes from the hub-wide counter, so it is also the command's cmd_id in
       // the one ordering every node applies (CmdIdSource.h); per node it still
       // only grows, which is all the supersede table needs.
-      this->ctl_cmd_.generation = next_cmd_id();
+      this->ctl_cmd_.generation = c.forced_cmd_id != 0 ? c.forced_cmd_id : next_cmd_id();
+      this->ctl_cmd_.floor_fcnt   = c.is_cover ? c.floor_fcnt : 0;
+      this->ctl_cmd_.keep_session = c.is_cover && c.keep_session;
 
       // Security review finding 1: see deferred_until_login's comment. The
       // command's parameters are already stored in the slot, so

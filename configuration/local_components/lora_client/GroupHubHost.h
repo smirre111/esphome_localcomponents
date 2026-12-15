@@ -27,6 +27,14 @@ namespace esphome
 
       GroupCoordinator::Result command(uint8_t group_id, const GroupCommand &cmd);
 
+      // A node's ack that names a group key (the listener hands every such ack here).
+      // True when it belongs to a pending room command.
+      bool note_ack(uint8_t addr, uint32_t key_id, uint32_t fcnt, bool ok);
+      // Sends the unicast fallbacks that are due. Called from the listeners' interval;
+      // idempotent, cheap when nothing is pending.
+      void tick();
+      void clearForTest();
+
       // The coordinator's host half; public so a test can drive the interface directly.
       GroupHost &host();
 
