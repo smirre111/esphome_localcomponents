@@ -30,19 +30,20 @@ namespace esphome
       return v;
     }
 
-    int64_t LORAListener::group_next_mark(int64_t not_before_us, size_t len) const
+    int64_t LORAListener::group_next_mark(int64_t not_before_us, size_t len, bool expects_reply) const
     {
-      return this->link_.next_placement_t0(not_before_us, 1, len, /*expects_reply=*/true);
+      return this->link_.next_placement_t0(not_before_us, 1, len, expects_reply);
     }
 
     bool LORAListener::group_send_placed(const uint8_t *frame, size_t len, int64_t t0_us,
                                          uint32_t supersede_key, uint32_t supersede_gen,
-                                         const mac2::FrameSeal &seal)
+                                         const mac2::FrameSeal &seal, bool expects_reply)
     {
       if (this->parent_ == nullptr)
         return false;
       TxPolicy p;
       p.copies        = 1;
+      p.expects_reply = expects_reply;
       p.earliest_us   = loratiming::fireInstantUs(t0_us, 0);
       p.supersede_key = supersede_key;
       p.supersede_gen = supersede_gen;

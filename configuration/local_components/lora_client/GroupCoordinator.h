@@ -7,6 +7,7 @@
 
 #include "esphome/components/lora_client/GroupKeyBook.h"
 #include "esphome/components/lora_client/GroupPlan.h"
+#include "esphome/components/lora_client/TimedGrid.h"
 #include "esphome/components/lora_client/HubLinkSecurity.h"
 
 // ---------------------------------------------------------------------------
@@ -73,15 +74,21 @@ namespace esphome
       // The first mark of `member`'s slot at or after `not_before_us` that is clear of what
       // is already reserved (and of the member's own last placement), for ONE copy of
       // `len` bytes that is answered. By member, not slot: slots are not unique.
-      virtual int64_t nextClearT0(uint8_t member, int64_t not_before_us, size_t len) = 0;
+      // `expects_reply` false: the span is the copy's air only (a placed TRAIN: the replies
+      // of the whole room are held until after the last copy, concept review P5/P6).
+      virtual int64_t nextClearT0(uint8_t member, int64_t not_before_us, size_t len,
+                                  bool expects_reply) = 0;
 
       // The supersession key and generation the frame is queued under (so a newer
       // command for the room replaces it; concept section 7).
+      // `expects_reply` false: the tracker holds no response window after this frame (more
+      // copies of the same room command follow and the replies come after them).
       virtual bool sendBurst(const uint8_t *frame, size_t len, uint32_t supersede_key,
-                             uint32_t supersede_gen, const mac2::FrameSeal &seal) = 0;
+                             uint32_t supersede_gen, const mac2::FrameSeal &seal,
+                             bool expects_reply) = 0;
       virtual bool sendPlaced(uint8_t member, const uint8_t *frame, size_t len, int64_t t0_us,
                               uint32_t supersede_key, uint32_t supersede_gen,
-                              const mac2::FrameSeal &seal) = 0;
+                              const mac2::FrameSeal &seal, bool expects_reply) = 0;
       virtual bool sendUnicast(uint8_t member, const GroupCommand &cmd) = 0;
       // The unicast fallback for a member that never confirmed the group frame (D12): the
       // ordinary cover op under the room command's own `cmd_id` (a node that already ran the
@@ -97,6 +104,10 @@ namespace esphome
     // completion record is kept for a late ack.
     static constexpr int64_t kFallbackGraceUs = 1'000'000;
     static constexpr int64_t kPendingKeepUs   = 60'000'000;
+    // The gap between two consecutive copies of a placed train: the node opens its window a
+    // guard before T0, so the next copy may not start sooner than that after the last ends.
+    static constexpr int64_t kTrainGuardUs = (int64_t) timedgrid::kGuardUs + 1'000;
+
 
     // Group supersession keys live above the node addresses (1..254).
     static constexpr uint32_t kGroupSupersedeBase = 0x100;

@@ -9,6 +9,7 @@
 #include "blinds.pb-c.h"
 #include "MacWire.h"
 #include "TimedGrid.h"
+#include "GroupStagger.h"   // node
 #include "sim/crypto.h"
 
 #include <psa/crypto.h>
@@ -23,6 +24,14 @@ using esphome::lora_tracker::groupbook::GroupKeyBook;
 using groupplan::Disp;
 using groupplan::Refuse;
 
+// The node derives its ack slot from the start with its OWN copy of the hub's window; pin them.
+static_assert(groupstagger::kReplyMarginUs == 1000 * (int64_t) groupbook::kReplyMarginMs, "ack margin");
+static_assert(groupstagger::kSlotUs == 1000 * (int64_t) groupbook::kSlotMs, "ack slot");
+static_assert(groupstagger::kAckAirUs == 1000 * (int64_t) groupbook::kAckAirMs, "ack air");
+static_assert(groupstagger::kSlackUs == 1000 * (int64_t) groupbook::kSlackMs, "slack");
+static_assert(groupstagger::listenWindowUs(5) == 1000 * (int64_t) groupbook::listenWindowMs(5),
+              "the listen window the node derives is the hub's");
+
 namespace {
 constexpr int64_t kNow = 10'000'000;
 constexpr uint8_t kRoom = 3;
@@ -35,6 +44,7 @@ struct Sent {
     uint32_t skey{0}, gen{0};
     mac2::FrameSeal seal;
     GroupCommand cmd;
+    bool expects_reply{true};
 };
 
 struct FakeHost : GroupHost {
@@ -67,21 +77,26 @@ struct FakeHost : GroupHost {
         priced_len = len; return start + 16 * 88'000 + 70'000; }
     int64_t placedAirUs(size_t) override { return 70'000; }
     int64_t replyWindowUs() override { return 400'000; }
-    int64_t nextClearT0(uint8_t member, int64_t nb, size_t) override {
+    bool last_expects_reply_probe{true};
+    int64_t nextClearT0(uint8_t member, int64_t nb, size_t, bool expects_reply) override {
+        last_expects_reply_probe = expects_reply;
         const uint8_t slot = members.at(member).slot;
         const int64_t base = (int64_t) slot * timedgrid::kSlotPitchUs;
         if (nb <= base) return base;
         const int64_t k = (nb - base + timedgrid::kRoundUs - 1) / timedgrid::kRoundUs;
         return base + k * timedgrid::kRoundUs;
     }
-    bool sendBurst(const uint8_t *f, size_t n, uint32_t sk, uint32_t g, const mac2::FrameSeal &s) override {
+    bool sendBurst(const uint8_t *f, size_t n, uint32_t sk, uint32_t g, const mac2::FrameSeal &s,
+                   bool expects_reply) override {
         Sent x; x.kind = Sent::Burst; x.bytes.assign(f, f + n); x.skey = sk; x.gen = g; x.seal = s;
+        x.expects_reply = expects_reply;
         sent.push_back(x);
         return accept;
     }
     bool sendPlaced(uint8_t m, const uint8_t *f, size_t n, int64_t t0, uint32_t sk, uint32_t g,
-                    const mac2::FrameSeal &s) override {
+                    const mac2::FrameSeal &s, bool expects_reply) override {
         Sent x; x.kind = Sent::Placed; x.member = m; x.bytes.assign(f, f + n); x.t0 = t0;
+        x.expects_reply = expects_reply;
         x.skey = sk; x.gen = g; x.seal = s;
         sent.push_back(x);
         return accept;
@@ -213,27 +228,67 @@ TEST_F(Rig, EachCommandDrawsANewIdentityAndTheNextGroupCounter) {
     EXPECT_GT(c.cmd_id, mid);
 }
 
-TEST_F(Rig, ModeBMembersGetOnePlacedCopyEachAndTheStartFollowsTheLastOne) {
-    host.members[17] = mode_b(3);
-    host.members[18] = mode_b(4);
+// A placed TRAIN (review prior-art #1, perf P5/P6): back to back, earliest mark first, one
+// reply window after the last copy for the whole room.
+TEST_F(Rig, ModeBMembersGetOnePlacedCopyEachBackToBackAndTheStartFollowsTheLastOne) {
+    host.members[17] = mode_b(5);
+    host.members[18] = mode_b(3);
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
     ASSERT_EQ(host.count(Sent::Placed), 2);
     EXPECT_EQ(host.count(Sent::Burst), 0);
-    const Sent &a = host.sent[0];
+    const Sent &a = host.sent[0];   // the earlier mark goes first, whoever the member is
     const Sent &b = host.sent[1];
-    EXPECT_EQ(a.member, 17);
-    EXPECT_EQ(b.member, 18);
+    EXPECT_EQ(a.member, 18);
+    EXPECT_EQ(b.member, 17);
     EXPECT_EQ(a.bytes, b.bytes) << "the same sealed frame, restamped per copy by MAC-0";
     EXPECT_EQ(a.skey, b.skey);
     EXPECT_EQ(a.gen, b.gen);
-    // Slot 3 then slot 4 at their next marks; slot 4's mark is inside slot 3's reply window,
-    // so it waits for the next round.
     EXPECT_EQ(a.t0, 3 * (int64_t) timedgrid::kSlotPitchUs + 7 * (int64_t) timedgrid::kRoundUs);
-    EXPECT_GE(b.t0, a.t0 + 70'000 + 400'000);
-    EXPECT_EQ(b.t0 % timedgrid::kRoundUs, 4 * (int64_t) timedgrid::kSlotPitchUs);
-    EXPECT_EQ(r.start_at_us, b.t0 + 70'000 + 400'000 + groupplan::kMotorLeadUs);
-    EXPECT_EQ(r.members[0].t0_us, a.t0);
+    EXPECT_EQ(b.t0, a.t0 + 2 * (int64_t) timedgrid::kSlotPitchUs) << "the same round: no reply window between";
+    EXPECT_GE(b.t0, a.t0 + 70'000 + kTrainGuardUs);
+    EXPECT_FALSE(a.expects_reply) << "more copies follow: the tracker holds no response window";
+    EXPECT_TRUE(b.expects_reply) << "the last copy is answered";
+    // One window for the room after the last copy, then the motor lead.
+    EXPECT_EQ(r.start_at_us, b.t0 + 70'000 + groupbook::listenWindowMs(2) * 1000 + groupplan::kMotorLeadUs);
+    EXPECT_EQ(r.members[0].t0_us, b.t0) << "member 17";
+    EXPECT_EQ(r.members[1].t0_us, a.t0) << "member 18";
+}
+
+// Adjacent slots are 46.9 ms apart: too close for two copies, so the second waits a round.
+TEST_F(Rig, AdjacentSlotsCannotBeBackToBackSoTheLaterCopyTakesTheNextRound) {
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(4);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(host.sent[1].t0, host.sent[0].t0 + (int64_t) timedgrid::kRoundUs + (int64_t) timedgrid::kSlotPitchUs);
+}
+
+// A STOP has no start and no hold: it keeps a reply window after every copy.
+TEST_F(Rig, AStopInAModeBRoomKeepsTheReplyWindowAfterEveryCopy) {
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(5);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    ASSERT_EQ(host.count(Sent::Placed), 2);
+    EXPECT_GE(host.sent[1].t0, host.sent[0].t0 + 70'000 + 400'000);
+    EXPECT_TRUE(host.sent[0].expects_reply);
+    EXPECT_TRUE(host.sent[1].expects_reply);
+}
+
+// Six members, every other slot: one train, no TooSpread.
+TEST_F(Rig, ASixMemberModeBRoomIsOneTrainNotTooSpread) {
+    GroupKeyBook::hub().declare(9, {30, 31, 32, 33, 34, 35});
+    for (uint8_t k = 0; k < 6; ++k) {
+        host.members[30 + k] = mode_b((uint8_t) (2 * k));
+        host.members[30 + k].key_installed = GroupKeyBook::hub().keyIdOf(30 + k);
+    }
+    const auto r = coord.command(9, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent) << "refused " << (int) r.refused;
+    ASSERT_EQ(host.count(Sent::Placed), 6);
+    for (int k = 1; k < 6; ++k)
+        EXPECT_EQ(host.sent[k].t0 - host.sent[k - 1].t0, 2 * (int64_t) timedgrid::kSlotPitchUs);
+    EXPECT_LT(r.start_at_us - host.sent[0].t0, 1'100'000) << "about a second from the first copy, far inside the 4.5 s hold";
 }
 
 TEST_F(Rig, AMixedRoomPlacesAfterTheBurstAndTheBurstSetsTheStartIfLater) {
@@ -244,7 +299,8 @@ TEST_F(Rig, AMixedRoomPlacesAfterTheBurstAndTheBurstSetsTheStartIfLater) {
     ASSERT_EQ(host.count(Sent::Placed), 1);
     const int64_t burst_end = kNow + 20'000 + 16 * 88'000 + 70'000;
     const Sent &placed = host.sent[1];
-    EXPECT_GE(placed.t0, burst_end + 400'000) << "not inside the burst or its reply window";
+    EXPECT_GE(placed.t0, burst_end) << "not inside the burst";
+    EXPECT_FALSE(host.sent[0].expects_reply) << "a placed copy follows the burst: no window after it";
     EXPECT_EQ(r.members[0].disp, Disp::Burst);
     EXPECT_EQ(r.members[1].disp, Disp::Placed);
 }
@@ -399,13 +455,24 @@ TEST_F(Rig, APlainStopReportsNoStartInstantEvenThoughTheRoomIsReachable) {
     EXPECT_EQ(d.op.start_offset_us, 0u);
 }
 
-TEST_F(Rig, APlacedCopyWaitsForTheTrackersFullResponseWindowAfterTheBurst) {
-    // At now = 11 s slot 19's mark (12.890625 s) falls between burst end + 370 ms (the
-    // nodes' reply window) and burst end + 400 ms (what the tracker holds the radio for):
-    // that mark is not clear.
+// With a start, nobody replies between the burst and the train: the placed copy follows the
+// burst's last copy at once (no 400 ms gap), and the room's one window comes after it.
+TEST_F(Rig, APlacedCopyFollowsTheBurstWithoutAReplyWindowBetween) {
     host.now = 11'000'000;
     host.members[18] = mode_b(19);
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    const int64_t burst_end = host.now + 20'000 + 16 * 88'000 + 70'000;
+    ASSERT_EQ(host.count(Sent::Placed), 1);
+    EXPECT_GE(host.sent[1].t0, burst_end);
+    EXPECT_LT(host.sent[1].t0, burst_end + 400'000) << "slot 19's mark is in what used to be the gap";
+}
+
+// A STOP still waits for the tracker's full response window after the burst.
+TEST_F(Rig, APlacedCopyOfAStopWaitsForTheTrackersFullResponseWindowAfterTheBurst) {
+    host.now = 11'000'000;
+    host.members[18] = mode_b(19);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
     const int64_t burst_end = host.now + 20'000 + 16 * 88'000 + 70'000;
     ASSERT_EQ(host.count(Sent::Placed), 1);
@@ -553,10 +620,10 @@ TEST_F(Rig, ALateAckAfterTheFallbackStillCountsAndTheRecordExpires) {
 
 TEST_F(Rig, TheFallbackOfAModeBRoomWaitsForTheLastPlacedCopysReplies) {
     host.members[17] = mode_b(3);
-    host.members[18] = mode_b(4);
+    host.members[18] = mode_b(5);
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
-    const int64_t last = r.members[1].t0_us + 70'000 + 400'000;
+    const int64_t last = r.members[1].t0_us + 70'000 + groupbook::listenWindowMs(2) * 1000;
     EXPECT_TRUE(coord.tick(last + kFallbackGraceUs - 1).empty());
     EXPECT_EQ(coord.tick(last + kFallbackGraceUs).size(), 2u);
 }

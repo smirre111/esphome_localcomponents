@@ -76,16 +76,16 @@ namespace esphome
         return (int64_t) loratiming::downlinkTimeOnAirUs((uint32_t) onAir_(len));
       }
       int64_t replyWindowUs() override { return kReplyWindowUs; }
-      int64_t nextClearT0(uint8_t member, int64_t not_before_us, size_t len) override
+      int64_t nextClearT0(uint8_t member, int64_t not_before_us, size_t len, bool expects_reply) override
       {
         // Through the member's own listener: its slot, and its own last placement is
         // cleared too (slots are not unique, so never look a member up by slot).
         LORAListener *l = LORAListener::by_address(member);
-        return l != nullptr ? l->group_next_mark(not_before_us, len) : not_before_us;
+        return l != nullptr ? l->group_next_mark(not_before_us, len, expects_reply) : not_before_us;
       }
 
       bool sendBurst(const uint8_t *frame, size_t len, uint32_t skey, uint32_t gen,
-                     const mac2::FrameSeal &seal) override
+                     const mac2::FrameSeal &seal, bool expects_reply) override
       {
         if (this->tracker == nullptr)
           return false;
@@ -93,15 +93,17 @@ namespace esphome
         p.supersede_key = skey;
         p.supersede_gen = gen;
         p.on_mark       = false;
+        p.expects_reply = expects_reply;
         p.sealer        = seal.sealed ? &mac2::LinkSecurity::copySealerV1 : nullptr;
         p.seal_binding  = seal.binding();
         return this->tracker->send(const_cast<uint8_t *>(frame), len, p);
       }
       bool sendPlaced(uint8_t member, const uint8_t *frame, size_t len, int64_t t0_us,
-                      uint32_t skey, uint32_t gen, const mac2::FrameSeal &seal) override
+                      uint32_t skey, uint32_t gen, const mac2::FrameSeal &seal,
+                      bool expects_reply) override
       {
         LORAListener *l = LORAListener::by_address(member);
-        return l != nullptr && l->group_send_placed(frame, len, t0_us, skey, gen, seal);
+        return l != nullptr && l->group_send_placed(frame, len, t0_us, skey, gen, seal, expects_reply);
       }
       bool sendUnicast(uint8_t member, const GroupCommand &cmd) override
       {

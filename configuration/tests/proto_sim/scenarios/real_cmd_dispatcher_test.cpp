@@ -8696,6 +8696,28 @@ TEST_F(RoomGroup, ALoginFromARebootedHubDropsTheGroupKey) {
     EXPECT_FALSE(disp.groupLink().holds());
 }
 
+// Review N-1: a hold survives a relogin, and the new hub's ids restart low. A command
+// older than the one already held is refused, and must not pull the guard back.
+TEST_F(RoomGroup, ACommandOlderThanTheHeldOneIsRefusedAndTheGuardStays) {
+    joinHeld();
+    feedNow(group_cover_start(101, /*cmd_id=*/9, /*stamp_round=*/100, /*rounds_ahead=*/2));
+    ASSERT_TRUE(disp.groupHoldPending());
+    proto_sim_timer_advance_us(60'000'000);
+    g_auto_seal = AutoSeal{};
+    feed(pack_login_op(/*msgid=*/1, kAutoSessionNonce + 1, /*hub_rebooted=*/true));
+    ASSERT_FALSE(disp.groupLink().holds());
+    ASSERT_TRUE(disp.groupHoldPending()) << "a relogin keeps the hold";
+    g_auto_seal.disp  = &disp;   // the new session seals what follows
+    g_auto_seal.nonce = kAutoSessionNonce + 1;
+    feed(pack_group_key(2, /*floor=*/200));
+    ASSERT_TRUE(disp.groupLink().holds());
+    drainTx(disp);
+    feedNow(group_cover_start(201, /*cmd_id=*/3, /*stamp_round=*/100, /*rounds_ahead=*/2));
+    const auto tx = drainTx(disp);
+    EXPECT_EQ(count(tx, BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 201), 1u) << "refused, not acked";
+    EXPECT_EQ(count(tx, BlindsStatusCmd::SYSCMD_GROUP_ACK, 201), 0u);
+}
+
 TEST_F(RoomGroup, AQueuedGroupAckIsNotSentOnceTheKeyIsGone) {
     joinGroup();
     while (disp.runOneTxCommand()) {}
@@ -8750,6 +8772,21 @@ TEST_F(RoomGroup, AHeldCommandRunsAtOnceWhenTheTimerCannotBeCreated) {
     proto_sim_timer_create_fail = 0;
     EXPECT_EQ(moves(), 1u) << "no timer: started now";
     EXPECT_FALSE(disp.groupHoldPending());
+}
+
+// One ack rule for a command with a start (review P5/P6): this member answers in its
+// rank's slot of the window that ends a motor lead before the start, whichever copy it
+// heard and whether or not a burst is in progress (a placed copy is a single frame).
+TEST_F(RoomGroup, AHeldCommandIsAckedInItsRankSlotOfTheWindowThatEndsBeforeTheStart) {
+    joinHeld();   // rank 1 of 3
+    ASSERT_EQ(disp.getReplyNotBeforeUs(), 0);
+    const int64_t before = nodeclock::nowUs();
+    feedNow(group_cover_start(101, /*cmd_id=*/7, /*stamp_round=*/100, /*rounds_ahead=*/1));
+    const int64_t not_before = disp.getReplyNotBeforeUs();
+    ASSERT_NE(not_before, 0);
+    // start ~ this copy's T0 + one round; the window (3 members) ends 130 ms before it
+    const int64_t want = before + 1'500'000 - 130'000 - groupstagger::listenWindowUs(3) + 40'000 + 1 * 45'000;
+    EXPECT_NEAR((double) not_before, (double) want, 150'000.0);
 }
 
 TEST_F(RoomGroup, ACopyAndTheUnicastFallbackOfAHeldCommandAreAckedNotRun) {

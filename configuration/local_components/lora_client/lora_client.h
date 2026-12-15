@@ -627,12 +627,12 @@ namespace esphome
       GroupView group_view() const;
       // The first clear mark of this node's slot at or after `not_before_us` for ONE
       // answered copy of `len` bytes (the placement the unicast path would use).
-      int64_t   group_next_mark(int64_t not_before_us, size_t len) const;
+      int64_t   group_next_mark(int64_t not_before_us, size_t len, bool expects_reply = true) const;
       // One copy of a sealed group frame at `t0_us` (this node's mark). The mark is
       // spent only if the frame entered the queue, as for a unicast.
       bool      group_send_placed(const uint8_t *frame, size_t len, int64_t t0_us,
                                   uint32_t supersede_key, uint32_t supersede_gen,
-                                  const mac2::FrameSeal &seal);
+                                  const mac2::FrameSeal &seal, bool expects_reply = true);
       // The ordinary tracked cover op (a member without the room key).
       bool      group_send_cover_op(bool is_position, float position, int32_t operation);
       // The room command's fallback: the same op under the command's own cmd_id, with the
@@ -908,6 +908,7 @@ namespace esphome
       // Grid slot, claimed in declaration order exactly as login_slot_ is, so
       // it is stable across reboots without any extra configuration.
       uint8_t  grid_slot_{0};
+      static constexpr uint8_t kGridSlotStride = 2;   // see setup()
       bool     grid_aligned_{false};
       // B3 opt-in; see enable_timed_mode().
       bool     timed_mode_enabled_{false};

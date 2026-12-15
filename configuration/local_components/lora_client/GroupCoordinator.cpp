@@ -104,20 +104,49 @@ namespace esphome
       in.placed_reply_us  = this->host_.replyWindowUs();
       in.burst_reply_us   = (int64_t) groupbook::listenWindowMs((unsigned) addrs.size()) * 1000;
 
-      // The placed copies one after another: each is answered, so the next mark is the
-      // first clear one after the previous copy's reply window (and after the burst's).
+      // A command with a START is sent as a TRAIN (review P5/P6, prior-art #1): the placed
+      // copies go back to back, earliest mark first, and nobody replies until the last one is
+      // out. Every member then answers in its rank's slot of ONE window that ends kMotorLead
+      // before the start (the node derives it from the authenticated start; GroupStagger.h).
+      // Reserving a full reply window after every copy, as an ordinary command does, put the
+      // members a round apart and made a Mode B room of four or more TooSpread. A STOP has no
+      // start and no hold, so it keeps the old per-copy replies.
+      const bool train = !stop;
+      if (train)
+        in.placed_reply_us = in.burst_reply_us;
       bool any_burst = false;
       for (size_t i = 0; i < addrs.size(); ++i)
         any_burst = any_burst || groupplan::classify(in.member[i]) == groupplan::Disp::Burst;
-      int64_t not_before =
-          any_burst ? in.burst_air_end_us + std::max(in.burst_reply_us, in.placed_reply_us) : now;
-      for (size_t i = 0; i < addrs.size(); ++i)
+      int64_t not_before = any_burst ? (train ? in.burst_air_end_us
+                                              : in.burst_air_end_us + std::max(in.burst_reply_us, in.placed_reply_us))
+                                     : now;
+      std::vector<size_t> placed_order;   // member indices in the order their copies go out
       {
-        if (groupplan::classify(in.member[i]) != groupplan::Disp::Placed)
-          continue;
-        const int64_t t0 = this->host_.nextClearT0(addrs[i], not_before, len);
-        in.member[i].placed_t0_us = t0;
-        not_before = t0 + in.placed_air_us + in.placed_reply_us;
+        std::vector<size_t> todo;
+        for (size_t i = 0; i < addrs.size(); ++i)
+          if (groupplan::classify(in.member[i]) == groupplan::Disp::Placed)
+            todo.push_back(i);
+        while (!todo.empty())
+        {
+          size_t  pick   = 0;
+          int64_t pick_t = 0;
+          for (size_t k = 0; k < todo.size(); ++k)
+          {
+            const int64_t t = this->host_.nextClearT0(addrs[todo[k]], not_before, len, !train);
+            if (k == 0 || t < pick_t)
+            {
+              pick   = k;
+              pick_t = t;
+            }
+            if (!train)
+              break;   // member order, one after another, as before
+          }
+          const size_t idx = todo[pick];
+          in.member[idx].placed_t0_us = pick_t;
+          placed_order.push_back(idx);
+          todo.erase(todo.begin() + (long) pick);
+          not_before = pick_t + in.placed_air_us + (train ? kTrainGuardUs : in.placed_reply_us);
+        }
       }
 
       const groupplan::Plan plan = groupplan::plan(in);
@@ -182,26 +211,30 @@ namespace esphome
         r.members[i].addr = addrs[i];
         r.members[i].disp = plan.disp[i];
       }
+      const bool placed_follow = train && plan.placed > 0;
       if (plan.burst > 0)
       {
-        const bool ok = this->host_.sendBurst(frame.data(), frame.size(), skey, r.cmd_id, seal);
+        // Copies of the same command follow: no response window after the burst.
+        const bool ok = this->host_.sendBurst(frame.data(), frame.size(), skey, r.cmd_id, seal,
+                                              /*expects_reply=*/!placed_follow);
         for (size_t i = 0; i < addrs.size(); ++i)
           if (plan.disp[i] == groupplan::Disp::Burst)
             r.members[i].queued = ok;
       }
-      for (size_t i = 0; i < addrs.size(); ++i)
+      // Placed copies in the order they go out: the tracker's queue is in order, so a copy
+      // queued before an earlier mark would hold that one back. Only the LAST of a train is
+      // answered (the others reserve their own air only).
+      for (size_t k = 0; k < placed_order.size(); ++k)
       {
-        if (plan.disp[i] == groupplan::Disp::Placed)
-        {
-          r.members[i].t0_us = in.member[i].placed_t0_us;
-          r.members[i].queued = this->host_.sendPlaced(addrs[i], frame.data(), frame.size(),
-                                                       in.member[i].placed_t0_us, skey, r.cmd_id, seal);
-        }
-        else if (plan.disp[i] == groupplan::Disp::Unicast)
-        {
-          r.members[i].queued = this->host_.sendUnicast(addrs[i], cmd);
-        }
+        const size_t i = placed_order[k];
+        r.members[i].t0_us = in.member[i].placed_t0_us;
+        r.members[i].queued = this->host_.sendPlaced(addrs[i], frame.data(), frame.size(),
+                                                     in.member[i].placed_t0_us, skey, r.cmd_id, seal,
+                                                     /*expects_reply=*/!train || k + 1 == placed_order.size());
       }
+      for (size_t i = 0; i < addrs.size(); ++i)
+        if (plan.disp[i] == groupplan::Disp::Unicast)
+          r.members[i].queued = this->host_.sendUnicast(addrs[i], cmd);
 
       // ---- completion record: who must answer, and when the fallback is due ----------
       this->pending_.erase(std::remove_if(this->pending_.begin(), this->pending_.end(),

@@ -47,9 +47,13 @@ namespace esphome
       // listener, in YAML order, so slots are stable across reboots.
       this->login_slot_ = s_next_login_slot_++;
       // Same index, same reason: declaration order is stable across reboots.
-      // Wraps at the grid depth so a 33rd client shares a slot rather than
-      // addressing a slot that does not exist.
-      this->grid_slot_ = (uint8_t) (this->login_slot_ % timedgrid::kSlotCount);
+      // Every OTHER slot (kGridSlotStride): two consecutive copies of a room command's
+      // placed train must be an air time plus a guard apart, and adjacent slots are only
+      // 46.9 ms apart (a room frame is ~39 ms on air plus the 14 ms window guard), so
+      // neighbours in the declaration order would each cost the next copy a whole round.
+      // Wraps at the grid depth so a 17th client shares a slot rather than addressing a
+      // slot that does not exist.
+      this->grid_slot_ = (uint8_t) ((this->login_slot_ * kGridSlotStride) % timedgrid::kSlotCount);
 
       // B1/B3: withdraw any grid the nodes may still be holding, BEFORE
       // anything else goes out. Our anchor is new; theirs is stale. It is a
