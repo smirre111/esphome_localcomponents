@@ -23,6 +23,19 @@ Order, always: **node 1 OTA -> node 2 serial -> hub last.** No backward compatib
 6. Verify: both nodes `Login acknowledged`, `Onboarding done`, encrypted GridSync acked, Mode B `RE-ESTABLISHED` by itself within ~3-10 min (Timed Mode switches are restored by `RESTORE_DEFAULT_OFF` = last state), cover ops 0.9 then open acked once each, no `ACK_ERROR`. WAIT ~85 s between cover ops (the node is deaf while the motor runs; a second op sent too early gets four retries and a forced relogin). The second op ~25 s after a move always misses its optimistic single shot and is acked after the burst fallback: known, benign.
 7. Keep an `esphome logs <yaml> --device <ip>` API connection open during any bench session (the hub reboots every ~15 min without a native-API client and loses session state); on Windows set `PYTHONUTF8=1`/`PYTHONIOENCODING=utf-8`. `tools/benchlog.py` needs two REAL serial ports.
 
+## 2a. Node 1 OTA server: the exact command (2026-12-16)
+
+The node has `BlindsESP/https_hosted/ca_cert.pem` compiled in (`EMBED_TXTFILES` in `main/CMakeLists.txt`) as its only trusted certificate, and it resolves `schmidteinander.local` over mDNS. The server must therefore present THAT certificate:
+
+```
+cd C:\Development\PlatformIO\PlatformIO\BlindsESP\https_hosted     (from WSL: cd /mnt/c/Development/PlatformIO/PlatformIO/BlindsESP/https_hosted)
+openssl s_server -WWW -key ca_key.pem -cert ca_cert.pem -port 8070
+```
+
+Started by hand in a WSL terminal this works (WSL runs in mirrored networking mode). Check with `curl -sk https://localhost:8070/BlindsV3.bin | sha256sum` against the `build/BlindsV3.bin` hash, then `python tools/hubctl.py press "Trigger OTA1"`.
+
+**Do not** use `cert_store/certificate.key` + `cert_store/server.pem` (that pair is from `OTAsetup.md` and does not match the embedded `ca_cert.pem`): on 2026-12-16 three OTA attempts with it ended in a node reset ~8 s after the trigger, the node still on the old firmware, and no usable trace on the hub (the hub only sees the sysop ack, a SW reset, and a BOOT beacon with the OLD `fw=`). A failed OTA looks exactly like this. A Windows-side `openssl.exe` worked for LAN reachability but the same certificate rule applies. Node 1 has no serial, so confirm success only by the BOOT beacon `fw=` of the new version (1.1.64 = `fw=10164`) within ~30 s; no beacon change = the download did not happen.
+
 ## 3. Regression campaign (node 2 only)
 
 `tools/make_bench_yaml.py` -> flash the bench yaml -> run a campaign driver (`tools/campaigns/review_campaign3.py <session_dir>`, or `tools/mac1_turnaround.py` / `tools/mac2_campaign.py`) from the hub dir with `tools/benchlog.py` capturing both serial ports (+ `esphome logs`). Steps: Mode A MAC-1 turnaround, Mode A MAC-1+MAC-2, then Timed Mode ON, wait `RE-ESTABLISHED`, 60 s quiet, 900 s Mode B + crypto. Node 1 Timed Mode OFF during the campaign (restore afterwards, then `Hub Restart`), node 2 Timed Mode OFF for the Mode A steps. Drivers must end a step only on `[RollladenWohnzimmer2] ModeTest REPORT` (node 1's warm-up REPORT otherwise ends it early); the hub can miss a REPORT while it transmits marks: the node's own serial `ModeTest REPORT` line has the numbers. Compare with `docs/project-state.md` section 6. Stack headroom is read from the hub's periodic log lines (production send task ~1350 of 4096, esp_timer ~1700+).
