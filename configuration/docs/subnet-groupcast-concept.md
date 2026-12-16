@@ -290,3 +290,20 @@ Reports: `docs/reviews/group-wire-review-a-general.md`, `-b-prior-art.md`, `-c-p
 - The simulated tracker does not model the response window or the scheduler, so the train's on-air behaviour (copy spacing, the hub going back to receive in time, the staggered acks landing in the window) is verified only against recorders. Hardware step 4 must confirm it; the hub now logs `ack OK from node N ... ms before the planned start` (expect about 370..130 ms for a room of 6, 235..130 ms for 3).
 
 **Not done, by decision (after the first measurements):** P4 (the burst start estimate leaves out listen-window deferrals: log the planned against the actual burst start from the tracker first), P7 (align a mixed room's burst to the Mode B member's mark), P8 (shorter fallback grace, cancel a queued fallback on a late ack), P10 (stagger the end-of-move uplinks by rank), key rotation (I-8, see section 16), and the per-room shared Mode B window (P11, needs a full MAC design pass). The prior-art review's other points: D1's premise is partly wrong (blinds start together because of the start time and the hold, not the key; the key saves airtime in Mode A, about 2.0 s against 3.9 s for 2 blinds and 2.0 s against 11.2 s for 6), and the 130 ms lead does not narrow the spread between blinds (every member has the same supply settle time; it only shifts all of them equally), so measure the drive-edge spread itself first.
+
+## 18. First hardware session (2026-12-16): what the air showed
+
+Rollout: node 1 OTA (user's WSL `s_server`, see `docs/rollout-runbook.md` 2a), node 2 serial, hub OTA from `C:\hsr22`; fw 1.1.64, then 1.1.65 and 1.1.66 after the two defects below. Room 2 = node 17 (rank 0) + node 18 (rank 1), production hub, both nodes interactive.
+
+**Worked on the air:** room key install on both nodes after login (`Room key acknowledged`); a room command is accepted by the nodes, held to the start and the blind moves (node 2 serial: `Sending group ACK`, `Holding reply ~56 ms`, ack `Packet sent` 80 ms after receipt, `Drive edge` right after, hub `ack OK ... 141 ms before the planned start`); the unicast fallback of an already-run command is acked and NOT run again (`Command 3 already handled (session 0, group 3)`) so the blind moved once.
+
+**Defects found and fixed (each with a test that fails without the fix):**
+1. fw 1.1.64: in Mode B the radio task sleeps until its next window tick, so a queued group ack waited up to a round (node 2: sent 1.8 s after receipt, after the hub's fallback). Queuing a reply with a hold now wakes the task (`MacUplink::enqueue_`, fw 1.1.65).
+2. fw 1.1.65: the send task capped the wait for the ack slot at 400 ms; with a start 4 s out the ack left ~3.5 s early, outside the hub's window. The wait now covers kMaxHold, 5 s (`groupstagger::replyHoldMs`, fw 1.1.66).
+
+**Open / observed, not fixed:**
+- Node 1 (weak link, uplink -80..-85 dBm; the known open item 0) did not confirm in the last Mode B run (start in 827 ms) and the fallback delivered. Node 1 has no serial, so whether it missed the placed copy or its ack is unknown. Repeat with a node 1 serial capture.
+- `start in` varied 0.8 s .. 4.1 s for a Mode B room (the hub waits for the members' marks); the long case works but the member is held up to 4 s; P7/P11 would shorten it.
+- Mode A (burst) ack of rank 0 landed ~100-150 ms later than `start - lead - window + 40 ms` predicts (hub log 100..141 ms before the start, window end is 130 ms): the hub's start estimate (P4) probably leaves out a deferral; log planned against actual burst start first.
+- A room command issued while the hub's Mode B supervisor is warming a node up misses that node (it switched receive discipline); the fallback covers it. The supervisor's "retry in 30 s" for the aborted warm-up had not restarted 4 min later.
+- Not yet measured: Mode A drive-edge spread between the two blinds, `esp_timer` stack minima, MIC_FAIL count over a longer run, STOP and SLEEP-member cases (plan section 16 steps 5-7).
