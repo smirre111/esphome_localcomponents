@@ -8789,6 +8789,20 @@ TEST_F(RoomGroup, AHeldCommandIsAckedInItsRankSlotOfTheWindowThatEndsBeforeTheSt
     EXPECT_NEAR((double) not_before, (double) want, 150'000.0);
 }
 
+// HW 2026-12-16 (node 2, Mode B): the receive task sleeps until the next window tick, so a
+// held group ack sat in the TX queue for up to a round (1.8 s after receipt, the hub's
+// fallback already out) although its instant was ~140 ms away. Queuing a reply that has
+// a hold must wake the task, as every other state change the task waits on does.
+TEST_F(RoomGroup, AHeldGroupAckWakesTheRadioTaskAndAnOrdinaryReplyDoesNot) {
+    joinHeld();
+    const uint32_t rearms = lif.rearmRequests();
+    feedNow(group_cover_start(101, /*cmd_id=*/7, /*stamp_round=*/100, /*rounds_ahead=*/1));
+    ASSERT_GT(disp.getReplyNotBeforeUs(), nodeclock::nowUs());
+    ASSERT_TRUE(disp.runOneTxCommand());   // the status command becomes the queued uplink
+    EXPECT_EQ(lif.drain_tx_queue().size(), 1u);
+    EXPECT_EQ(lif.rearmRequests(), rearms + 1u) << "the held ack is queued and the task must come round";
+}
+
 TEST_F(RoomGroup, ACopyAndTheUnicastFallbackOfAHeldCommandAreAckedNotRun) {
     joinHeld();
     feedNow(group_cover_start(101, 7, 100, 1));
