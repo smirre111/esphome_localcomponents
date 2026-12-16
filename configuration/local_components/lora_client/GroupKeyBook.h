@@ -42,12 +42,12 @@ namespace esphome
       };
 
       // How long the hub must stay in RX after a group burst for the staggered acks (review
-      // F1): the node's reply margin 40 ms (burst end + 40) + one 45 ms slot per member +
-      // an ack's airtime (~36 ms on air, 40 with margin) + 20 ms of clock slack. Mirrors
+      // F1): the node's reply margin 40 ms (burst end + 40) + one 65 ms slot per member +
+      // an ack's airtime (~38 ms on air, 40 with margin) + 20 ms of clock slack. Mirrors
       // the node's groupstagger constants (GroupStagger.h); the tracker's response window
       // (responseWindowMs) must be at least this for the largest room.
       static constexpr uint32_t kReplyMarginMs = 40;
-      static constexpr uint32_t kSlotMs        = 45;
+      static constexpr uint32_t kSlotMs        = 65;
       static constexpr uint32_t kAckAirMs      = 40;
       static constexpr uint32_t kSlackMs       = 20;
       constexpr uint32_t listenWindowMs(unsigned members)

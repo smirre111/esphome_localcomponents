@@ -234,9 +234,9 @@ struct TrackerProbe : LORATracker {
 };
 }  // namespace
 
-TEST(RealTracker, SendTaskBlocksAFurther400msAfterABurst) {
+TEST(RealTracker, SendTaskBlocksAFurther500msAfterABurst) {
     TrackerProbe p;
-    EXPECT_EQ(p.responseWindowMs, 400);
+    EXPECT_EQ(p.responseWindowMs, 500);
     // txIntervalMs is `roundDurationMs / txSlotsPerRound` — 1500/17 — and it
     // lands on 88 only because C++ truncates. The exact quotient, 88.235, is
     // the -2663 ppm ruler that cost three firmware revisions. The truncation is
@@ -256,7 +256,7 @@ TEST(RealTracker, SendTaskBlocksAFurther400msAfterABurst) {
         << "the burst itself fits in a round";
     EXPECT_GT(occupied_us, (int64_t) timedgrid::kRoundUs)
         << "but the task does not: this is why deferral is two rounds, not one";
-    EXPECT_NEAR((double) occupied_us, 1850000.0, 5000.0);
+    EXPECT_NEAR((double) occupied_us, 1950000.0, 5000.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1127,8 +1127,8 @@ TEST(RealTrackerDefer, AMarkIsNotPlacedOnTopOfAnotherPlacedMark) {
 }
 
 // Review F1 (group concept): the hub holds RX for the response window after a burst that
-// expects replies. The largest room's staggered acks (rank 5 leaves 40 + 5 x 45 ms after
-// the burst and takes ~36 ms on air) must fall inside it, or the last members' acks are
+// expects replies. The largest room's staggered acks (rank 5 leaves 40 + 5 x 65 ms after
+// the burst and takes ~38 ms on air) must fall inside it, or the last members' acks are
 // never heard.
 TEST(RealTrackerTx, TheResponseWindowCoversTheLargestRoomsAckStagger) {
     using namespace esphome::lora_tracker::groupbook;
@@ -1142,7 +1142,7 @@ TEST(RealTrackerTx, TheResponseWindowCoversTheLargestRoomsAckStagger) {
     ASSERT_TRUE(t.send(frame.data(), frame.size(), answered));
     ASSERT_TRUE(t.serviceTxQueue(0));
     EXPECT_GE(t.postTxHoldMs(), listenWindowMs(kMaxMembers));
-    EXPECT_EQ(listenWindowMs(2), 40u + 2 * 45 + 40 + 20);
+    EXPECT_EQ(listenWindowMs(2), 40u + 2 * 65 + 40 + 20);
 }
 
 TEST(RealTrackerTx, TheResponseWindowIsHeldOnlyAfterAnAnsweredFrame) {
@@ -1163,7 +1163,7 @@ TEST(RealTrackerTx, TheResponseWindowIsHeldOnlyAfterAnAnsweredFrame) {
     answered.copies = 1;
     ASSERT_TRUE(t.send(frame.data(), frame.size(), answered));
     ASSERT_TRUE(t.serviceTxQueue(0));
-    EXPECT_EQ(t.postTxHoldMs(), 400u) << "a command: the node's reply window";
+    EXPECT_EQ(t.postTxHoldMs(), 500u) << "a command: the node's reply window";
 }
 
 TEST(RealTrackerDefer, WithoutAGridThereIsNothingToDeferTo) {

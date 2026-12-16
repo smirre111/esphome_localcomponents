@@ -288,7 +288,7 @@ TEST_F(Rig, ASixMemberModeBRoomIsOneTrainNotTooSpread) {
     ASSERT_EQ(host.count(Sent::Placed), 6);
     for (int k = 1; k < 6; ++k)
         EXPECT_EQ(host.sent[k].t0 - host.sent[k - 1].t0, 2 * (int64_t) timedgrid::kSlotPitchUs);
-    EXPECT_LT(r.start_at_us - host.sent[0].t0, 1'100'000) << "about a second from the first copy, far inside the 4.5 s hold";
+    EXPECT_LT(r.start_at_us - host.sent[0].t0, 1'250'000) << "about a second from the first copy, far inside the 4.5 s hold";
 }
 
 TEST_F(Rig, AMixedRoomPlacesAfterTheBurstAndTheBurstSetsTheStartIfLater) {

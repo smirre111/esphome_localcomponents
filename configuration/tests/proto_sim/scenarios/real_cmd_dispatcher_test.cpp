@@ -8580,7 +8580,7 @@ TEST_F(RoomGroup, AnAckAfterABurstWaitsForItsRankSlot) {
     EXPECT_EQ(moves(), 1u);
     const int64_t end = disp.getBurstEndUs();
     ASSERT_GT(end, nodeclock::nowUs()) << "the burst is still running";
-    EXPECT_EQ(disp.getReplyNotBeforeUs(), end + 40'000 + 1 * 45'000);
+    EXPECT_EQ(disp.getReplyNotBeforeUs(), end + 40'000 + 1 * 65'000);
 }
 
 // Review I-6 (F10): a member that hears only the LAST copy processes it after that
@@ -8593,7 +8593,7 @@ TEST_F(RoomGroup, AMemberThatHearsOnlyTheLastCopyStillWaitsForItsSlot) {
     EXPECT_EQ(moves(), 1u);
     const int64_t end = disp.getBurstEndUs();
     ASSERT_LE(end, nodeclock::nowUs()) << "the last copy: the burst is already over";
-    EXPECT_EQ(disp.getReplyNotBeforeUs(), end + 40'000 + 1 * 45'000);
+    EXPECT_EQ(disp.getReplyNotBeforeUs(), end + 40'000 + 1 * 65'000);
 }
 
 TEST_F(RoomGroup, AnAckOfASingleCopyIsNotStaggered) {
@@ -8672,8 +8672,8 @@ TEST(GroupStagger, ASlottedReplySkipsTheRandomBackoffOnlyWhileTheSlotIsRecent) {
 TEST(GroupStagger, RankSetsTheSlotAndItIsCapped) {
     using groupstagger::ackNotBeforeUs;
     EXPECT_EQ(ackNotBeforeUs(1'000'000, 500'000, 0), 1'040'000);
-    EXPECT_EQ(ackNotBeforeUs(1'000'000, 500'000, 3), 1'040'000 + 3 * 45'000);
-    EXPECT_EQ(ackNotBeforeUs(1'000'000, 500'000, 200), 1'040'000 + 7 * 45'000);
+    EXPECT_EQ(ackNotBeforeUs(1'000'000, 500'000, 3), 1'040'000 + 3 * 65'000);
+    EXPECT_EQ(ackNotBeforeUs(1'000'000, 500'000, 200), 1'040'000 + 7 * 65'000);
     EXPECT_EQ(ackNotBeforeUs(1'000'000, 1'000'000, 2), 0) << "no burst in progress";
     EXPECT_EQ(ackNotBeforeUs(1'000'000, 2'000'000, 2), 0);
 }
@@ -8785,7 +8785,7 @@ TEST_F(RoomGroup, AHeldCommandIsAckedInItsRankSlotOfTheWindowThatEndsBeforeTheSt
     const int64_t not_before = disp.getReplyNotBeforeUs();
     ASSERT_NE(not_before, 0);
     // start ~ this copy's T0 + one round; the window (3 members) ends 130 ms before it
-    const int64_t want = before + 1'500'000 - 130'000 - groupstagger::listenWindowUs(3) + 40'000 + 1 * 45'000;
+    const int64_t want = before + 1'500'000 - 130'000 - groupstagger::listenWindowUs(3) + 40'000 + 1 * 65'000;
     EXPECT_NEAR((double) not_before, (double) want, 150'000.0);
 }
 
@@ -8807,6 +8807,17 @@ TEST_F(RoomGroup, AHeldGroupAckWakesTheRadioTaskAndAnOrdinaryReplyDoesNot) {
 // 400 ms, so the ack left ~3.5 s early, outside the hub's window. A member now waits as long
 // as a command can be held (kMaxHold); only a value beyond that, which no authenticated
 // frame can produce, is bounded.
+// HW 2026-12-16: with 45 ms slots rank 1's CAD ran into the tail of rank 0's ack (an ack is ~38 ms on
+// air and rank 0 leaves a few tens of ms late), reported "channel busy" and backed off 300-500 ms,
+// past the hub's window. A slot must hold the ack plus time for the next member's CAD and processing,
+// and the largest room's window must fit the hub's response window.
+TEST(GroupStagger, ASlotHoldsAnAckAndTheNextMembersCadAndTheLargestRoomFitsTheWindow) {
+    const int64_t ack_air_us = (int64_t) loratiming::uplinkTimeOnAirUs(60);
+    EXPECT_GE(groupstagger::kSlotUs, ack_air_us + 20'000)
+        << "an ack plus 20 ms for CAD, the processing tick and a late neighbour";
+    EXPECT_LE(groupstagger::listenWindowUs(6), 500'000) << "the hub's response window (lora_tracker.h)";
+}
+
 TEST(GroupStagger, TheReplyHoldCoversAsLongAsACommandCanBeHeld) {
     using groupstagger::replyHoldMs;
     EXPECT_EQ(replyHoldMs(1'000'000 + 3'700'000, 1'000'000), 3'700);
