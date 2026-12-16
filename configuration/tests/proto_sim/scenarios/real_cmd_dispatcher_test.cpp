@@ -8803,6 +8803,21 @@ TEST_F(RoomGroup, AHeldGroupAckWakesTheRadioTaskAndAnOrdinaryReplyDoesNot) {
     EXPECT_EQ(lif.rearmRequests(), rearms + 1u) << "the held ack is queued and the task must come round";
 }
 
+// HW 2026-12-16 (Mode B, start 4 s out): the send task capped the wait for the ack slot at
+// 400 ms, so the ack left ~3.5 s early, outside the hub's window. A member now waits as long
+// as a command can be held (kMaxHold); only a value beyond that, which no authenticated
+// frame can produce, is bounded.
+TEST(GroupStagger, TheReplyHoldCoversAsLongAsACommandCanBeHeld) {
+    using groupstagger::replyHoldMs;
+    EXPECT_EQ(replyHoldMs(1'000'000 + 3'700'000, 1'000'000), 3'700);
+    EXPECT_EQ(replyHoldMs(1'000'000 + 5'000'000, 1'000'000), 5'000);
+    EXPECT_EQ(replyHoldMs(1'000'000 + 60'000'000, 1'000'000), 5'000) << "a bad value cannot stall the radio task";
+    EXPECT_EQ(replyHoldMs(1'000'000, 1'000'000), 0);
+    EXPECT_EQ(replyHoldMs(500'000, 1'000'000), 0) << "an instant already past";
+    EXPECT_EQ(replyHoldMs(0, 1'000'000), 0) << "no hold";
+    EXPECT_EQ(groupstagger::kMaxReplyHoldUs, groupstart::kMaxHoldUs);
+}
+
 TEST_F(RoomGroup, ACopyAndTheUnicastFallbackOfAHeldCommandAreAckedNotRun) {
     joinHeld();
     feedNow(group_cover_start(101, 7, 100, 1));
