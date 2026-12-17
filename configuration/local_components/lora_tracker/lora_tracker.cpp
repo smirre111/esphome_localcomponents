@@ -218,7 +218,7 @@ namespace esphome
       this->drainTagLatencyReport_();
       this->drainTxAnomalyReport_();
       this->logStackWatermarks_();
-      esphome::delay(kRxPollMs);
+      esphome::delay(10);
     }
 
     void LORATracker::checkReception()

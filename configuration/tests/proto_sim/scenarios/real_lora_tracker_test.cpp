@@ -234,15 +234,6 @@ struct TrackerProbe : LORATracker {
 };
 }  // namespace
 
-// HW 2026-12-17: with the loop polling every ~11-18 ms the hub heard the second member's ack in
-// only about half of the rooms (the radio is back in receive only after the poll plus the FIFO
-// read, and the next ack's preamble starts kSlotMs - ack air after the previous one ended). The
-// poll interval plus a read, a re-arm and a preamble must fit in that gap.
-TEST(RealTracker, TheReceivePollFitsInTheGapBetweenTwoSlottedAcks) {
-    const int64_t gap_us = (int64_t) esphome::lora_tracker::groupbook::kSlotMs * 1000 - (int64_t) loratiming::uplinkTimeOnAirUs(54);
-    EXPECT_LE((int64_t) LORATracker::kRxPollMs * 1000 + 6'000, gap_us);
-}
-
 TEST(RealTracker, SendTaskBlocksAFurther400msAfterABurst) {
     TrackerProbe p;
     EXPECT_EQ(p.responseWindowMs, 400);

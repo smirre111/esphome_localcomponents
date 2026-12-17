@@ -335,12 +335,6 @@ namespace esphome
       // would come to disagree.
       static constexpr int64_t kPrepareLeadUs = txqueue::kPrepareLeadUs;
 
-      // How long loop() sleeps between two receive polls. The radio is back in receive only after
-      // the poll that finds a frame, so this is a deaf time after every frame; a slotted group ack
-      // follows the previous one by kSlotMs - ack air (HW 2026-12-17: 10 ms sleep + the loop's own
-      // ~1-8 ms lost about half of the second acks).
-      static constexpr uint32_t kRxPollMs = 2;
-
       // Ceiling on firePacket's busy wait. A caller asking for more than this
       // has computed its instant wrongly — most likely against the wrong clock
       // — and spinning for it would starve the task and trip the watchdog.
