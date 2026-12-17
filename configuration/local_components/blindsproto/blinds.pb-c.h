@@ -111,7 +111,13 @@ typedef enum _ClientOperation {
    */
   CLIENT_OPERATION__CMD_DEBUG_IDLE_CURRENT_ON = 7,
   CLIENT_OPERATION__CMD_DEBUG_IDLE_CURRENT_OFF = 8,
-  CLIENT_OPERATION__CMD_DEBUG_TRACE_CAPTURE_ARM = 9
+  CLIENT_OPERATION__CMD_DEBUG_TRACE_CAPTURE_ARM = 9,
+  /*
+   * Motor dry-run (DebugFlags.h kMotorDryRun): moves are simulated, no pin is
+   * driven. RAM-only on the node, so a reboot always clears it.
+   */
+  CLIENT_OPERATION__CMD_DEBUG_MOTOR_DRYRUN_ON = 10,
+  CLIENT_OPERATION__CMD_DEBUG_MOTOR_DRYRUN_OFF = 11
     PROTOBUF_C__FORCE_ENUM_TO_BE_INT_SIZE(CLIENT_OPERATION)
 } ClientOperation;
 typedef enum _SchedAction {

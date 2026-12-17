@@ -2832,6 +2832,48 @@ TEST_F(RealNodeFixture, ModeSysopsSwitchTheNodeMode) {
         << "CMD_MODE_INTERACTIVE must switch it back";
 }
 
+TEST_F(RealNodeFixture, MotorDryRunSysopsSwitchTheFlagAndTellTheMotor) {
+    // Dry-run lets a group/STOP test run with no blind moving. The sysop must
+    // reach the dispatcher's flag (MotorCtrl reads it at each move start) and
+    // tell the motor, which keeps/restores the real position.
+    DlMsg op;
+    DlHdr hdr;
+    hdr.destaddress = kNodeAddr; hdr.destsubnet = kSubnet;
+    hdr.senderaddress = kHubAddr; hdr.fcnt = 3;
+    op.header = &hdr;
+    op.cmd_case = DL_SYSOP;
+    ASSERT_FALSE(disp.debugMotorDryRunEnabled());
+
+    op.sysop = CLIENT_OPERATION__CMD_DEBUG_MOTOR_DRYRUN_ON;
+    disp.handleSysop(&op, &hdr);
+    EXPECT_TRUE(disp.debugMotorDryRunEnabled());
+
+    op.sysop = CLIENT_OPERATION__CMD_DEBUG_MOTOR_DRYRUN_OFF;
+    disp.handleSysop(&op, &hdr);
+    EXPECT_FALSE(disp.debugMotorDryRunEnabled());
+
+    ASSERT_EQ(mot.dry_run_toggles_.size(), 2u);
+    EXPECT_TRUE(mot.dry_run_toggles_[0]);
+    EXPECT_FALSE(mot.dry_run_toggles_[1]);
+}
+
+TEST_F(RealNodeFixture, AMotorDryRunSysopDoesNotLeakIntoTheSystemCommandQueue) {
+    // Like the mode sysops: no BlindsSysCmd equivalent, so it must not reach
+    // setSystemCommand() as a 0.
+    DlMsg op;
+    DlHdr hdr;
+    hdr.destaddress = kNodeAddr; hdr.destsubnet = kSubnet;
+    hdr.senderaddress = kHubAddr; hdr.fcnt = 4;
+    op.header = &hdr;
+    op.cmd_case = DL_SYSOP;
+    op.sysop = CLIENT_OPERATION__CMD_DEBUG_MOTOR_DRYRUN_ON;
+    CmdDispatcher::tx_command_t drain{};
+    while (xQueueReceive(disp.sysCmdQueueNew, &drain, 0) == pdTRUE) {}
+
+    disp.handleSysop(&op, &hdr);
+    EXPECT_EQ(xQueueReceive(disp.sysCmdQueueNew, &drain, 0), pdFALSE);
+}
+
 TEST_F(RealNodeFixture, AModeSysopDoesNotLeakIntoTheSystemCommandQueue) {
     // A mode sysop has no BlindsSysCmd equivalent, so blindsSysPbToCmd()
     // returns 0 for it. Falling through to the normal dispatch would hand that

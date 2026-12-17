@@ -364,6 +364,30 @@ button:
     name: "RollladenWohnzimmer2 Debug Trace Capture Arm"
     id: rol_2_debug_trace_capture_arm
     op: trace_capture_arm
+  # motor_dryrun_on/off (2026-12-17): moves are simulated, no motor pin is driven and
+  # the current-sense endstop is ignored; the position from before is restored when
+  # it is switched off. RAM-only on the node, a reboot clears it. For group/STOP
+  # tests with no blind moving. A full move ends on its 110 s safety timer.
+  - platform: loracover
+    lora_client_id: rol_1
+    name: "RollladenWohnzimmer1 Debug Motor Dry-Run ON"
+    id: rol_1_debug_motor_dryrun_on
+    op: motor_dryrun_on
+  - platform: loracover
+    lora_client_id: rol_1
+    name: "RollladenWohnzimmer1 Debug Motor Dry-Run OFF"
+    id: rol_1_debug_motor_dryrun_off
+    op: motor_dryrun_off
+  - platform: loracover
+    lora_client_id: rol_2
+    name: "RollladenWohnzimmer2 Debug Motor Dry-Run ON"
+    id: rol_2_debug_motor_dryrun_on
+    op: motor_dryrun_on
+  - platform: loracover
+    lora_client_id: rol_2
+    name: "RollladenWohnzimmer2 Debug Motor Dry-Run OFF"
+    id: rol_2_debug_motor_dryrun_off
+    op: motor_dryrun_off
 
   # --- ModeTest: on-hardware validation of a mode (test-plan.md section 10) ---
   #

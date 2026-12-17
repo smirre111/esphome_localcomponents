@@ -55,6 +55,8 @@ _DEBUG_OPS = {
     "idle_current_on": 7,
     "idle_current_off": 8,
     "trace_capture_arm": 9,
+    "motor_dryrun_on": 10,
+    "motor_dryrun_off": 11,
 }
 
 TRIGGER_OTA_SCHEMA = button.button_schema(

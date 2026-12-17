@@ -52,6 +52,11 @@ public:
     QueueHandle_t motorBatteryQueue;
     QueueHandle_t motCmdQueueNew;
 
+    // Motor dry-run (DebugFlags.h): production keeps the pre-dry-run position and
+    // restores it; the shim only records what CmdDispatcher told it.
+    void onDryRunToggled(bool enabled) { dry_run_toggles_.push_back(enabled); }
+    std::vector<bool> dry_run_toggles_;
+
     // Mirrors the production accessor: true while a movement is in progress.
     // Tests drive it directly, since the harness has no FSM.
     bool isBusy() const { return busy_; }
