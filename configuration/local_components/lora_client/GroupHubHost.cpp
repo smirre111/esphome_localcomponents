@@ -119,6 +119,12 @@ namespace esphome
                                                       cmd_id, floor_fcnt);
       }
 
+      void refreshClock(uint8_t member) override
+      {
+        if (LORAListener *l = LORAListener::by_address(member))
+          l->send_timesync();
+      }
+
       std::vector<uint8_t> members_;   // the room being commanded (set by command())
     };
 

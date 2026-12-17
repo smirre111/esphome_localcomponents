@@ -113,6 +113,8 @@ struct FakeHost : GroupHost {
         fallbacks.push_back({m, c, id, floor});
         return fallback_ok;
     }
+    std::vector<uint8_t> clock_refreshes;
+    void refreshClock(uint8_t m) override { clock_refreshes.push_back(m); }
     int count(Sent::Kind k) const {
         int n = 0;
         for (const auto &s : sent) n += s.kind == k;
@@ -544,6 +546,20 @@ TEST_F(Rig, ANodeThatRefusedTheGroupFrameGetsTheFallbackToo) {
     ASSERT_EQ(ev.size(), 1u);
     EXPECT_EQ(ev[0].addr, 17);
     EXPECT_TRUE(coord.pending(kRoom)->members[0].refused);
+}
+
+// HW 2026-12-17: a node that refuses the start because its wall clock is stale (verdict
+// RefuseStale) kept refusing every later command, since nothing ever corrected the clock.
+// An error ack is the hub's only sign of it, so that member gets a TimeSync at once.
+TEST_F(Rig, AnErrorAckMakesTheHubResyncThatNodesClock) {
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_CLOSE});
+    EXPECT_TRUE(coord.onAck(18, r.key_id, r.fcnt, true));
+    EXPECT_TRUE(host.clock_refreshes.empty()) << "a good ack needs no resync";
+    EXPECT_TRUE(coord.onAck(17, r.key_id, r.fcnt, false));
+    ASSERT_EQ(host.clock_refreshes.size(), 1u);
+    EXPECT_EQ(host.clock_refreshes[0], 17);
+    EXPECT_FALSE(coord.onAck(99, r.key_id, r.fcnt, false));
+    EXPECT_EQ(host.clock_refreshes.size(), 1u) << "an ack that is not ours resyncs nobody";
 }
 
 TEST_F(Rig, ANewerRoomCommandReplacesTheOldOnesFallback) {

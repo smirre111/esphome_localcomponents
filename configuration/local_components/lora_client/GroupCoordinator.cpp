@@ -293,7 +293,10 @@ namespace esphome
           if (ok)
             m.acked = true;
           else
+          {
             m.refused = true;
+            this->host_.refreshClock(addr);
+          }
           return true;
         }
       }

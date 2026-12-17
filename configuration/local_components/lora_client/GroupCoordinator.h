@@ -98,6 +98,9 @@ namespace esphome
       // member has a newer cover op of its own, or sleeps).
       virtual bool sendFallback(uint8_t member, const GroupCommand &cmd, uint32_t cmd_id,
                                 uint32_t floor_fcnt) = 0;
+      // A member answered the group frame with an error. The usual cause is a wall clock that
+      // has drifted past the node's tolerance, which only a TimeSync repairs (HW 2026-12-17).
+      virtual void refreshClock(uint8_t member) = 0;
     };
 
     // How long after the last expected ack the fallback goes out, and how long the
