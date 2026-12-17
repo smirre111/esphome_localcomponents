@@ -62,6 +62,7 @@ int lora_parsePacket(uint8_t irqFlags, int size) {
 
 int   lora_packetRssi(void)       { return -42; }
 float lora_packetSnr(void)        { return 10.0f; }
+uint32_t lora_rxCrcErrors(void)    { return 0; }
 
 size_t lora_write(uint8_t byte) {
     R().staging.push_back(byte);

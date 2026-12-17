@@ -484,6 +484,7 @@ namespace esphome
       // precision at exactly the moment the hub knows least.
       bool     have_poll_baseline_{false};
       int64_t  last_poll_us_{0};
+      uint32_t last_crc_errors_{0};   // lora_rxCrcErrors() as last logged
       int64_t  last_rx_done_us_{0};
       int64_t  last_rx_t0_us_{0};
       uint32_t last_rx_uncertainty_us_{0};

@@ -63,6 +63,8 @@ int lora_packetRssi() {
     return 0;
 }
 
+uint32_t lora_rxCrcErrors() { return 0; }
+
 float lora_packetSnr() {
     lorahal::rec().note("lora_packetSnr");
     return 0;

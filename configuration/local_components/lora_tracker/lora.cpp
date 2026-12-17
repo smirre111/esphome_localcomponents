@@ -985,6 +985,9 @@ void lora_reset(void)
  * @param size Available size in buffer (bytes).
  * @return Number of bytes received (zero if no packet available).
  */
+static uint32_t g_rx_crc_errors = 0;
+uint32_t lora_rxCrcErrors(void) { return g_rx_crc_errors; }
+
 int lora_receive_packet(uint8_t *buf, int size)
 {
    int len = 0;
@@ -997,7 +1000,10 @@ int lora_receive_packet(uint8_t *buf, int size)
    if ((irq & IRQ_RX_DONE_MASK) == 0)
       return 0;
    if (irq & IRQ_PAYLOAD_CRC_ERROR_MASK)
+   {
+      g_rx_crc_errors++;   // a collision or a weak frame: the log shows nothing else of it
       return 0;
+   }
 
    /*
     * Find packet size.
@@ -1010,12 +1016,20 @@ int lora_receive_packet(uint8_t *buf, int size)
    /*
     * Transfer data from radio.
     */
+   // Standby for the FIFO read, then straight back into continuous receive if that is where
+   // the radio was. The caller's dispatch (verify, logging, ack bookkeeping) and the main loop's
+   // 10 ms delay used to run with the radio in standby: HW 2026-12-16, a room's second ack,
+   // ~27 ms behind the first, arrived while the hub was deaf and was never seen.
+   const bool was_continuous =
+       (lora_read_reg(REG_OP_MODE) & 0x07) == MODE_RX_CONTINUOUS;
    lora_idle();
    lora_write_reg(REG_FIFO_ADDR_PTR, lora_read_reg(REG_FIFO_RX_CURRENT_ADDR));
    if (len > size)
       len = size;
    for (int i = 0; i < len; i++)
       *buf++ = lora_read_reg(REG_FIFO);
+   if (was_continuous)
+      lora_receive();
 
    return len;
 }

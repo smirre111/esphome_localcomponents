@@ -266,6 +266,15 @@ namespace esphome
       if (this->radio_mutex_ != nullptr)
         xSemaphoreGive(this->radio_mutex_);
 
+      // A frame with a bad CRC is dropped inside the driver without a trace; count it here so a
+      // collision shows up in the log instead of looking like a frame that was never sent.
+      const uint32_t crc_errors = lora_rxCrcErrors();
+      if (crc_errors != this->last_crc_errors_)
+      {
+        ESP_LOGW(TAG, "RX CRC error (total %u, poll gap %u us)", (unsigned) crc_errors, (unsigned) gap_us);
+        this->last_crc_errors_ = crc_errors;
+      }
+
       if (rxLen > 0)
       {
         const float packetStrength = this->last_packet_rssi_ + this->last_packet_snr_ * 0.25f;

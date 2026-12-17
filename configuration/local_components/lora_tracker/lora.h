@@ -76,6 +76,8 @@ int lora_parsePacket(int size);
 int lora_parsePacket(uint8_t irqFlags, int size);
 int lora_packetRssi(void);
 float lora_packetSnr(void);
+/** Frames the radio flagged RX-done with a payload CRC error since boot. */
+uint32_t lora_rxCrcErrors(void);
 size_t lora_write(uint8_t byte);
 size_t lora_write(const uint8_t *buffer, size_t size);
 void lora_receive(void);
