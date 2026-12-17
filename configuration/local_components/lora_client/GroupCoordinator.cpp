@@ -75,7 +75,10 @@ namespace esphome
         m.awake       = v.awake;
         m.session_ok  = v.session_ok;
         m.key_current = key.key_id != 0 && v.key_installed == key.key_id;
-        m.placeable   = v.placeable;
+        // A STOP is placed for any member whose grid is in place: the hub's downgrade to bursts
+        // (an unacked single shot) leaves a 17-copy burst that meets the node's one 29 ms window
+        // per round only about a third of the time.
+        m.placeable   = v.placeable || (stop && v.aligned);
       }
 
       // ---- the probe frame: its length is what the airtime is priced with ------------
@@ -232,6 +235,37 @@ namespace esphome
                                                      in.member[i].placed_t0_us, skey, r.cmd_id, seal,
                                                      /*expects_reply=*/!train || k + 1 == placed_order.size());
       }
+      // A STOP is repeated on the same members' marks, one round apart per repeat. The queue is
+      // ordered by time, so a repeat may sit between later primaries; it is only dropped where it
+      // would overlap a primary copy and its reply window, or another repeat. A repeat is not
+      // answered (a reply to it could land while the hub sends the next copy), and it is the same
+      // sealed frame under the same command generation, so none supersedes another.
+      int64_t repeat_end_us = 0;
+      if (stop && !placed_order.empty())
+      {
+        struct Span { int64_t from, to; };
+        std::vector<Span> busy;
+        for (size_t i : placed_order)
+          busy.push_back({in.member[i].placed_t0_us,
+                          in.member[i].placed_t0_us + in.placed_air_us + in.placed_reply_us});
+        for (int rep = 1; rep < kStopCopies; ++rep)
+          for (size_t i : placed_order)
+          {
+            const int64_t t0 = in.member[i].placed_t0_us + (int64_t) rep * (int64_t) timedgrid::kRoundUs;
+            const Span    me = {t0, t0 + in.placed_air_us + kTrainGuardUs};
+            bool clash = false;
+            for (const Span &b : busy)
+              clash = clash || (me.from < b.to && b.from < me.to);
+            if (clash)
+              continue;
+            if (this->host_.sendPlaced(addrs[i], frame.data(), frame.size(), t0, skey, r.cmd_id, seal,
+                                       /*expects_reply=*/false))
+            {
+              busy.push_back(me);
+              repeat_end_us = std::max(repeat_end_us, me.to);
+            }
+          }
+      }
       for (size_t i = 0; i < addrs.size(); ++i)
         if (plan.disp[i] == groupplan::Disp::Unicast)
           r.members[i].queued = this->host_.sendUnicast(addrs[i], cmd);
@@ -271,6 +305,7 @@ namespace esphome
         if (plan.disp[i] == groupplan::Disp::Placed && r.members[i].queued)
           ack_due = std::max(ack_due, r.members[i].t0_us + in.placed_air_us + in.placed_reply_us);
       }
+      ack_due = std::max(ack_due, repeat_end_us);
       p.start_at_us    = r.start_at_us;
       p.fallback_at_us = ack_due + kFallbackGraceUs;
       p.expire_at_us   = p.fallback_at_us + kPendingKeepUs;

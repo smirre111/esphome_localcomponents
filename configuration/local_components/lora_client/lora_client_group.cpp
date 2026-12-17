@@ -24,8 +24,8 @@ namespace esphome
       v.session_ok    = this->session_.confirmed() && !this->session_.relogin_pending();
       v.key_installed = this->group_key_installed_;
       v.slot          = this->grid_slot_;
-      v.placeable     = this->grid_aligned_ && this->parent_ != nullptr &&
-                        this->parent_->gridStarted() &&
+      v.aligned       = this->grid_aligned_ && this->parent_ != nullptr && this->parent_->gridStarted();
+      v.placeable     = v.aligned &&
                         this->link_.tx_policy_now() == timedmode::TxPolicy::SingleShot;
       return v;
     }

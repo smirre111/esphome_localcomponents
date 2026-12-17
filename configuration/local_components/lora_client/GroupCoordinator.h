@@ -53,6 +53,7 @@ namespace esphome
         bool     session_ok{false};
         uint32_t key_installed{0};   // the key id the node acked (0 = none)
         bool     placeable{false};   // Mode B and the hub may single-shot it now
+        bool     aligned{false};     // Mode B grid in place, even if the hub has downgraded it to bursts
         uint8_t  slot{0};
       };
       // False for a member that has no listener (a configuration error).
@@ -106,6 +107,10 @@ namespace esphome
     // How long after the last expected ack the fallback goes out, and how long the
     // completion record is kept for a late ack.
     static constexpr int64_t kFallbackGraceUs = 1'000'000;
+    // A STOP is a safety command: each placed copy goes out this many times, one round apart
+    // (HW 2026-12-17: a single copy lost to a CRC failure under the running motor left a blind
+    // moving for 13 s). The node acks and ignores a repeat of a cmd_id it has handled.
+    static constexpr int kStopCopies = 3;
     static constexpr int64_t kPendingKeepUs   = 60'000'000;
     // The gap between two consecutive copies of a placed train: the node opens its window a
     // guard before T0, so the next copy may not start sooner than that after the last ends.

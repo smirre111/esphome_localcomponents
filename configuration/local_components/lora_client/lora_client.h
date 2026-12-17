@@ -622,6 +622,7 @@ namespace esphome
         bool     session_ok{false};     // confirmed session, no relogin pending
         uint32_t key_installed{0};      // the room key id the node acked (0 = none)
         bool     placeable{false};      // grid-aligned and the hub may single-shot it now
+        bool     aligned{false};        // grid-aligned, whatever the single-shot state
         uint8_t  slot{0};
       };
       GroupView group_view() const;

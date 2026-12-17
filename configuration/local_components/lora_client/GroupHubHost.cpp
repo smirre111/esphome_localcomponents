@@ -37,6 +37,7 @@ namespace esphome
         out->session_ok    = v.session_ok;
         out->key_installed = v.key_installed;
         out->placeable     = v.placeable;
+        out->aligned       = v.aligned;
         out->slot          = v.slot;
         return true;
       }

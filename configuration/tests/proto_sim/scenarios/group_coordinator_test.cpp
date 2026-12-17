@@ -272,10 +272,73 @@ TEST_F(Rig, AStopInAModeBRoomKeepsTheReplyWindowAfterEveryCopy) {
     host.members[18] = mode_b(5);
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
-    ASSERT_EQ(host.count(Sent::Placed), 2);
+    ASSERT_EQ(host.count(Sent::Placed), 2 * kStopCopies);   // see the repeat tests below
     EXPECT_GE(host.sent[1].t0, host.sent[0].t0 + 70'000 + 400'000);
     EXPECT_TRUE(host.sent[0].expects_reply);
     EXPECT_TRUE(host.sent[1].expects_reply);
+}
+
+// HW 2026-12-17: a STOP is the one command whose delivery is a safety property, and one placed
+// copy that meets a CRC failure (the node's motor is running) or a stale phase left a blind
+// moving for 13 s. Each placed copy is repeated on the member's next marks, exactly a round
+// apart, so the member has several chances inside about 3 s.
+TEST_F(Rig, AStopIsRepeatedOnEachPlacedMembersNextMarks) {
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(5);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    ASSERT_EQ(host.count(Sent::Placed), 6);
+    for (int k = 1; k < kStopCopies; ++k)
+        for (int m = 0; m < 2; ++m)
+            EXPECT_EQ(host.sent[2 * k + m].t0, host.sent[m].t0 + k * (int64_t) timedgrid::kRoundUs)
+                << "copy " << k << " of member " << m << " is one round per repeat after its first";
+    for (int i = 0; i < 6; ++i) {
+        EXPECT_EQ(host.sent[i].skey, host.sent[0].skey);
+        EXPECT_EQ(host.sent[i].gen, host.sent[0].gen) << "one command: the repeats are not a newer one";
+        EXPECT_EQ(host.sent[i].bytes, host.sent[0].bytes) << "the same sealed frame";
+    }
+    for (int i = 2; i < 6; ++i)
+        EXPECT_FALSE(host.sent[i].expects_reply) << "a repeat is not answered: the hub may be sending the next copy";
+}
+
+// Only a STOP is repeated: an ordinary move is idempotent only by its cmd_id and its start is held.
+TEST_F(Rig, AMoveIsNotRepeated) {
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(5);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(host.count(Sent::Placed), 2);
+}
+
+// The fallback waits for the last repeat, or it would run beside copies still to come.
+TEST_F(Rig, TheFallbackOfAStopWaitsForItsLastRepeat) {
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(5);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    ASSERT_NE(coord.pending(kRoom), nullptr);
+    int64_t last = 0;
+    for (const auto &s : host.sent) last = std::max(last, s.t0);
+    EXPECT_GE(coord.pending(kRoom)->fallback_at_us, last + 70'000 + kFallbackGraceUs);
+}
+
+// The hub downgrades a member to bursts after an unacked single shot, but a burst of 17 copies
+// 88 ms apart meets a node's one 29 ms window per round only about a third of the time. For a STOP
+// a member that is on the grid is still placed (HW 2026-12-17: the node that missed the STOP).
+TEST_F(Rig, AStopIsPlacedForAMemberThatIsOnTheGridEvenAfterTheHubDowngradedIt) {
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(5);
+    host.members[18].placeable = false;   // downgraded: the last single shot was unacked
+    host.members[18].aligned   = true;    // but its Mode B grid is still in place
+    const auto stop = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(stop.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(stop.members[1].disp, groupplan::Disp::Placed);
+    EXPECT_EQ(host.count(Sent::Burst), 0);
+
+    host.sent.clear();
+    const auto move = coord.command(kRoom, GroupCommand{true, 0.4f, 0});
+    ASSERT_EQ(move.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(move.members[1].disp, groupplan::Disp::Burst) << "a move keeps the downgrade";
 }
 
 // Six members, every other slot: one train, no TooSpread.
@@ -477,7 +540,7 @@ TEST_F(Rig, APlacedCopyOfAStopWaitsForTheTrackersFullResponseWindowAfterTheBurst
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
     const int64_t burst_end = host.now + 20'000 + 16 * 88'000 + 70'000;
-    ASSERT_EQ(host.count(Sent::Placed), 1);
+    ASSERT_EQ(host.count(Sent::Placed), kStopCopies);
     EXPECT_GE(host.sent[1].t0, burst_end + 400'000);
 }
 
