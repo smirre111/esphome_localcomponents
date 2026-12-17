@@ -8818,6 +8818,19 @@ TEST(GroupStagger, ASlotHoldsAnAckAndTheNextMembersCadAndTheLargestRoomFitsTheWi
     EXPECT_LE(groupstagger::listenWindowUs(6), 500'000) << "the hub's response window (lora_tracker.h)";
 }
 
+// HW 2026-12-16: a slotted group ack that found the channel busy backed off 1..10 slots (29-290 ms)
+// like any uplink, so it left 300-500 ms late. The retry for a slotted ack is one ack's air time and
+// a little jitter: the frame that blocked it ends within that, and the hub's window is still open.
+TEST(GroupStagger, ASlottedAckRetriesAfterOneAckAirNotAfterTheOrdinaryBackoff) {
+    const int64_t ack_air_ms = (int64_t) loratiming::uplinkTimeOnAirUs(60) / 1000;
+    for (uint32_t r : {0u, 1u, 19u, 20u, 12345u, 0xFFFFFFFFu}) {
+        const int64_t ms = groupstagger::slottedRetryMs(r);
+        EXPECT_GE(ms, ack_air_ms) << "the blocking ack must have ended";
+        EXPECT_LT(ms, 2 * ack_air_ms) << "and the retry must not eat the window";
+    }
+    EXPECT_NE(groupstagger::slottedRetryMs(0), groupstagger::slottedRetryMs(7)) << "some jitter, so two retries do not meet again";
+}
+
 TEST(GroupStagger, TheReplyHoldCoversAsLongAsACommandCanBeHeld) {
     using groupstagger::replyHoldMs;
     EXPECT_EQ(replyHoldMs(1'000'000 + 3'700'000, 1'000'000), 3'700);
