@@ -616,7 +616,7 @@ namespace esphome
       // burst.  Sized for the node's estimate error + pre-CAD backoff + CAD +
       // ~60-byte airtime (the node can take a few hundred ms after burst-end to
       // actually get the reply on air).
-      int responseWindowMs{500};
+      int responseWindowMs{400};
       int slotDurationMs{roundDurationMs / (rxSlotsPerRound * txSlotsPerRound)};
       int rxIntervalMs{roundDurationMs / rxSlotsPerRound};
       int txIntervalMs{roundDurationMs / txSlotsPerRound};

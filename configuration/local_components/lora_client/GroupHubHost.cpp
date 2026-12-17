@@ -13,7 +13,7 @@ namespace esphome
       const char *const kGroupTag = "lora_group";
       // The hub holds the channel in RX this long after a frame a node answers
       // (LORATracker::responseWindowMs). GroupKeyBook's listen window is at most this.
-      constexpr int64_t kReplyWindowUs = 500'000;
+      constexpr int64_t kReplyWindowUs = 400'000;
     }  // namespace
 
     class GroupHubHost::Impl : public GroupHost

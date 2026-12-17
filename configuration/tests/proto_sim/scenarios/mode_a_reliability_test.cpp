@@ -67,7 +67,7 @@ TEST(ModeAReliability, TheFallbackIsNotIndependentDuringABurst) {
     // task is blocked for 1850 ms and cannot issue the fallback. Same cause,
     // so the independence assumption is void in precisely that case.
     const uint32_t burst_span = (kBurstCopies - 1) * kBurstCopyStrideUs + downlinkTimeOnAirUs(60);
-    const uint32_t response_window_us = 500000;
+    const uint32_t response_window_us = 400000;
     EXPECT_EQ(burst_span, 1451072u);   // 12-symbol downlink preamble
     EXPECT_GT(burst_span + response_window_us, timedgrid::kRoundUs)
         << "1850 ms of occupancy against a 1500 ms round is why deferral must "
