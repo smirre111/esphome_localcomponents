@@ -418,7 +418,8 @@ namespace esphome
                             rx_buffer->tx_copies, rx_buffer->tx_stride_ms,
                             fire_at_us, rx_buffer->tx_on_mark != 0,
                             rx_buffer->tx_sealer, rx_buffer->tx_seal_binding,
-                            rx_buffer->tx_fire_stamp != 0);
+                            rx_buffer->tx_fire_stamp != 0,
+                            rx_buffer->tx_supersede_key, rx_buffer->tx_supersede_gen);
       lora_tx_busy_ = false;
 
       this->pool_.put(rx_buffer);
@@ -882,7 +883,8 @@ namespace esphome
     void LORATracker::sendPacketBurst(uint8_t *data, size_t len, int copies,
                                       uint32_t stride_ms, int64_t not_before_us,
                                       bool on_mark, mac::CopySealer sealer,
-                                      uint64_t seal_binding, bool fire_stamp)
+                                      uint64_t seal_binding, bool fire_stamp,
+                                      uint32_t supersede_key, uint32_t supersede_gen)
     {
 
       // const TickType_t xFrequency = pdMS_TO_TICKS(142); // For RX /TX config 3x RX + 7x TX
@@ -952,6 +954,17 @@ namespace esphome
       spec.seal_binding = &seal_binding;
       for (int cnt = 0; cnt < burstCopies; cnt++)
       {
+        // A newer command for this key arrived while the burst was on the air (the hub no
+        // longer tracks this one and would not take its ack): stop here and give the channel
+        // back, so what superseded it (a STOP) is not queued behind copies nobody wants.
+        // Between copies only; nothing here logs or allocates (HB8).
+        if (cnt > 0 && supersede_key != 0 && !this->sched_.is_current(supersede_key, supersede_gen))
+        {
+          this->tx_superseded_drops_++;
+          this->last_tx_expects_reply_ = false;   // no reply is owed to an unfinished burst
+          this->sched_.abort_burst(esp_timer_get_time());
+          break;
+        }
         this->lora_tx_busy_ = true;
 
         // This copy's instant: copy 0's plus cnt strides, when copy 0 was placed.

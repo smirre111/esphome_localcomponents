@@ -121,6 +121,24 @@ namespace esphome
         if (!placed)
           this->reserve_locked_(start_us, this->burst_busy_until_us_);
       }
+      // The burst on the air is cut short at now_us (a newer command superseded it between
+      // two copies): it stops occupying the channel, and so does everything the calendar
+      // held for the rest of it, or a placement would still wait out the copies never sent.
+      void abort_burst(int64_t now_us)
+      {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        const int64_t old_end = this->burst_busy_until_us_;
+        if (old_end <= now_us)
+          return;
+        this->burst_busy_until_us_ = now_us;
+        if (this->placed_busy_until_us_ <= old_end && this->placed_busy_until_us_ > now_us)
+          this->placed_busy_until_us_ = now_us;
+        if (this->queued_air_end_us_ <= old_end && this->queued_air_end_us_ > now_us)
+          this->queued_air_end_us_ = now_us;
+        for (Reservation &r : this->reservations_)
+          if (r.start_us <= now_us && r.end_us > now_us && r.end_us <= old_end)
+            r.end_us = now_us;
+      }
       // Walk `t0` forward a round at a time (at most max_rounds) to the first
       // mark whose span (span_of(t0, &start, &end)) overlaps no live
       // reservation -- and, for a burst (`respect_listen`), no live listen

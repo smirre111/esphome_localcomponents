@@ -1369,6 +1369,29 @@ TEST(RealTrackerTx, ASupersededFrameIsDroppedAtTheFrontOfTheQueue) {
     EXPECT_EQ(t.supersededDrops(), 1u) << "and it is not dropped itself";
 }
 
+// HW 2026-12-17: a fallback burst (17 copies, ~1.5 s) was still on the air when the room's STOP
+// was issued and its node's cover op "gave way": supersession only acted when a frame was popped,
+// so the STOP waited out the whole superseded burst plus its response window. The burst now
+// stops between copies and gives the channel back.
+TEST(RealTrackerTx, ABurstThatIsSupersededWhileOnTheAirStopsBetweenCopies) {
+    lorahal::rec().reset();
+    TxProbe t;
+    t.init();
+    TxPolicy p;                       // 17 copies, unplaced
+    p.supersede_key = 18;
+    p.supersede_gen = 1;
+    auto a = tagged(0xE1);
+    ASSERT_TRUE(t.send(a.data(), a.size(), p));
+    lorahal::rec().on_tx = [&t](size_t sent) {
+        if (sent == 3)
+            t.supersede(18, 2);       // a newer command for this node arrives mid-burst
+    };
+    EXPECT_TRUE(t.serviceTxQueue(esp_timer_get_time()));
+    EXPECT_EQ(lorahal::rec().packets.size(), (size_t) 3) << "no copy after the one that was on the air";
+    EXPECT_EQ(t.supersededDrops(), 1u);
+    EXPECT_LT(t.txDrainUs(), 200'000) << "the rest of the burst no longer occupies the channel";
+}
+
 TEST(RealTrackerTx, ADropDoesNotStallTheFrameBehindIt) {
     // Both marks in the same service call. Popping one entry and returning as
     // if work had been done would hold the live frame until the next service

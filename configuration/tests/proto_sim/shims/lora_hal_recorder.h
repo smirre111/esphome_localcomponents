@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,7 @@ struct Recorder {
     std::vector<std::vector<uint8_t>> packets;   // one entry per endPacket
     std::vector<int64_t>              tx_us;     // when each of them fired
     std::vector<uint8_t>              staging;   // bytes since the last beginPacket
+    std::function<void(size_t)>       on_tx;     // called after each fired copy with the count so far
 
     void note(const char* fn) {
         calls.emplace_back(fn);
@@ -47,6 +49,7 @@ struct Recorder {
             // the whole of B5.
             tx_us.push_back(esp_timer_get_time());
             staging.clear();
+            if (on_tx) on_tx(packets.size());   // a test acting while a burst is on the air
         } else if (name == "lora_beginPacket") {
             staging.clear();
         }
@@ -71,6 +74,7 @@ struct Recorder {
     void reset() {
         calls.clear(); packets.clear(); tx_us.clear(); staging.clear(); inbox.clear();
         txdone_us = 0;
+        on_tx = nullptr;
     }
 };
 

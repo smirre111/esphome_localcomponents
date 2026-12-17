@@ -366,7 +366,8 @@ namespace esphome
       void sendPacketBurst(uint8_t *data, size_t len, int copies = 0,
                            uint32_t stride_ms = 0, int64_t not_before_us = 0,
                            bool on_mark = false, mac::CopySealer sealer = nullptr,
-                           uint64_t seal_binding = 0, bool fire_stamp = true);
+                           uint64_t seal_binding = 0, bool fire_stamp = true,
+                           uint32_t supersede_key = 0, uint32_t supersede_gen = 0);
 
     private:
       // ---- the burst engine: sendPacketBurst's per-copy steps (HB10) ----
