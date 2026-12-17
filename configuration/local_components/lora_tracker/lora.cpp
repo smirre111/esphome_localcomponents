@@ -1016,20 +1016,20 @@ int lora_receive_packet(uint8_t *buf, int size)
    /*
     * Transfer data from radio.
     */
-   // Standby for the FIFO read, then straight back into continuous receive if that is where
-   // the radio was. The caller's dispatch (verify, logging, ack bookkeeping) and the main loop's
-   // 10 ms delay used to run with the radio in standby: HW 2026-12-16, a room's second ack,
-   // ~27 ms behind the first, arrived while the hub was deaf and was never seen.
+   // A continuous listener reads the FIFO WITHOUT leaving receive (the SX127x allows it, and
+   // Semtech's reference driver does the same). HW 2026-12-16/17: with standby for the read -
+   // even re-armed straight after - a room's second ack, 12-27 ms behind the first, was lost
+   // whenever the poll found the first ack late. Any other mode (standby, a single shot that
+   // has ended) is read as before and left as it was.
    const bool was_continuous =
        (lora_read_reg(REG_OP_MODE) & 0x07) == MODE_RX_CONTINUOUS;
-   lora_idle();
+   if (!was_continuous)
+      lora_idle();
    lora_write_reg(REG_FIFO_ADDR_PTR, lora_read_reg(REG_FIFO_RX_CURRENT_ADDR));
    if (len > size)
       len = size;
    for (int i = 0; i < len; i++)
       *buf++ = lora_read_reg(REG_FIFO);
-   if (was_continuous)
-      lora_receive();
 
    return len;
 }

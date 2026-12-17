@@ -175,15 +175,22 @@ TEST_F(DriverTest, IdleIsASingleModeRegisterWriteToo) {
 // bookkeeping) and a 10 ms delay: the hub was deaf for 15-40 ms after every frame. A room's
 // second ack leaves ~27 ms after the first ends, and its preamble (~2 ms) fell into that gap.
 
-TEST_F(DriverTest, AfterReadingAFrameInContinuousReceiveTheRadioListensAgainAtOnce) {
+// HW 2026-12-17: even re-armed at once, the standby for the read (about 1-3 ms of single-register
+// SPI reads) was long enough to abort the next ack's preamble when the poll found the first ack
+// late. The SX127x lets the FIFO be read while it keeps receiving, so a continuous listener never
+// leaves receive at all.
+TEST_F(DriverTest, ReadingAFrameInContinuousReceiveNeverLeavesReceive) {
     constexpr uint8_t kRegOpMode = 0x01, kRegIrqFlags = 0x12, kRegRxNbBytes = 0x13;
     spisim::bus().setReg(kRegOpMode, 0x80 | 0x05);   // LoRa, RX continuous
     spisim::bus().setReg(kRegIrqFlags, 0x40);         // RX_DONE, CRC good
     spisim::bus().setReg(kRegRxNbBytes, 4);
+    spisim::bus().txns.clear();
     uint8_t buf[16];
     ASSERT_EQ(lora_receive_packet(buf, sizeof(buf)), 4);
-    EXPECT_EQ(spisim::bus().getReg(kRegOpMode), 0x80 | 0x05)
-        << "the last mode write must be RX continuous, not the standby used for the FIFO read";
+    for (const auto &t : spisim::bus().txns)
+        EXPECT_FALSE(t.isWrite() && t.reg() == kRegOpMode)
+            << "no mode write at all while the frame is read: the radio keeps listening";
+    EXPECT_EQ(spisim::bus().getReg(kRegOpMode), 0x80 | 0x05);
 }
 
 TEST_F(DriverTest, ReadingAFrameDoesNotSwitchReceiveOnWhenTheCallerDidNotHaveItOn) {
