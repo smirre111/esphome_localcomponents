@@ -8841,6 +8841,33 @@ TEST_F(RoomGroup, AHeldCommandIsAckedInItsRankSlotOfTheWindowThatEndsBeforeTheSt
     EXPECT_NEAR((double) not_before, (double) want, 150'000.0);
 }
 
+// HW 2026-12-18: a STOP is never held, but it may carry the instant of the room's ack window
+// (the hub puts it where its last copy's reply window begins). The member stops AT ONCE and
+// answers in its rank's slot of that window, like a held start, so the acks of a room do not
+// meet the hub's own copies.
+TEST_F(RoomGroup, AStopWithAnAckWindowStopsAtOnceAndAnswersInItsRankSlot) {
+    joinHeld();   // rank 1 of 3
+    const int64_t before = nodeclock::nowUs();
+    feedNow(group_cover_start(101, /*cmd_id=*/7, /*stamp_round=*/100, /*rounds_ahead=*/1, /*epoch_s=*/0,
+                              COV_OPERATION__CMD_STOP));
+    EXPECT_EQ(moves(), 1u) << "stopped now, not held";
+    EXPECT_FALSE(disp.groupHoldPending());
+    const int64_t want = before + 1'500'000 - 130'000 - groupstagger::listenWindowUs(3) + 40'000 + 1 * 50'000;
+    EXPECT_NEAR((double) disp.getReplyNotBeforeUs(), (double) want, 150'000.0);
+}
+
+// A copy heard after its window has gone (an earlier copy lost) answers one reply margin from now.
+TEST_F(RoomGroup, AStopHeardAfterItsAckWindowAnswersAtOnce) {
+    joinHeld();
+    const int64_t before = nodeclock::nowUs();
+    feedNow(group_cover_start(101, /*cmd_id=*/7, /*stamp_round=*/100, /*rounds_ahead=*/0, /*epoch_s=*/0,
+                              COV_OPERATION__CMD_STOP));
+    EXPECT_EQ(moves(), 1u);
+    const int64_t nb = disp.getReplyNotBeforeUs();
+    EXPECT_GE(nb, before + groupstagger::kReplyMarginUs);
+    EXPECT_LT(nb, nodeclock::nowUs() + groupstagger::kReplyMarginUs + 1);
+}
+
 // HW 2026-12-16 (node 2, Mode B): the receive task sleeps until the next window tick, so a
 // held group ack sat in the TX queue for up to a round (1.8 s after receipt, the hub's
 // fallback already out) although its instant was ~140 ms away. Queuing a reply that has

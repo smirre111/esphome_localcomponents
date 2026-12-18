@@ -86,8 +86,9 @@ namespace esphome
       LoraCoverOperation op = LORA_COVER_OPERATION__INIT;
       fillOp(cmd, &op);
       op.epoch_s = epoch_s;
-      if (!stop)
       {
+        // A STOP carries an instant too (the anchor of the room's ack window), so it is
+        // priced with the same two fields.
         uint32_t round = 0, offset = 0;
         this->host_.gridStamp(now, &round, &offset);
         op.start_round     = round;
@@ -114,7 +115,12 @@ namespace esphome
       // Reserving a full reply window after every copy, as an ordinary command does, put the
       // members a round apart and made a Mode B room of four or more TooSpread. A STOP has no
       // start and no hold, so it keeps the old per-copy replies.
-      const bool train = !stop;
+      // A STOP is a train as well (HW 2026-12-18): per-copy reply windows put the second member's
+      // copy a round behind the first (its mark is ~90 ms after the first's, inside the first's
+      // 400 ms window), so a blind halted up to 3 s after the command. Every member's first copy
+      // now goes on its next mark, back to back, and the acks follow in rank slots of one window
+      // anchored by an instant the STOP carries (the node never delays a STOP by it).
+      const bool train = true;
       if (train)
         in.placed_reply_us = in.burst_reply_us;
       bool any_burst = false;
@@ -169,17 +175,21 @@ namespace esphome
       mac2::FrameSeal seal;
       if (group_frame)
       {
-        if (!stop && r.start_at_us != 0)
+        // The instant on the frame: the common start of a move, or for a STOP the anchor of the
+        // ack window (where the last copy's reply window begins). A STOP without a stampable
+        // anchor goes without one and is answered at once, never refused for it.
+        const int64_t instant = stop ? plan.start_at_us : r.start_at_us;
+        uint32_t      round = 0, offset = 0;
+        if (instant != 0 && this->host_.gridStamp(instant, &round, &offset))
         {
-          uint32_t round = 0, offset = 0;
-          if (!this->host_.gridStamp(r.start_at_us, &round, &offset))
-          {
-            r.status  = Status::Refused;
-            r.refused = groupplan::Refuse::NoGrid;
-            return r;
-          }
           op.start_round     = round;
           op.start_offset_us = offset;
+        }
+        else if (instant != 0 && !stop)
+        {
+          r.status  = Status::Refused;
+          r.refused = groupplan::Refuse::NoGrid;
+          return r;
         }
         else
         {

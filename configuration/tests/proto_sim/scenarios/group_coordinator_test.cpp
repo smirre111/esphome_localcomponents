@@ -270,16 +270,37 @@ TEST_F(Rig, AdjacentSlotsCannotBeBackToBackSoTheLaterCopyTakesTheNextRound) {
     EXPECT_EQ(host.sent[1].t0, host.sent[0].t0 + (int64_t) timedgrid::kRoundUs + (int64_t) timedgrid::kSlotPitchUs);
 }
 
-// A STOP has no start and no hold: it keeps a reply window after every copy.
-TEST_F(Rig, AStopInAModeBRoomKeepsTheReplyWindowAfterEveryCopy) {
+// HW 2026-12-18: a STOP is a train like a move. Every member's first copy goes on its next mark,
+// back to back (a reply window after each put the second blind a round behind the first, halting
+// it up to 3 s after the command); only the last copy of the train holds the response window.
+TEST_F(Rig, AStopIsATrainOfFirstCopiesBackToBack) {
     host.members[17] = mode_b(3);
     host.members[18] = mode_b(5);
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
     ASSERT_EQ(host.count(Sent::Placed), 2 * kStopCopies);   // see the repeat tests below
-    EXPECT_GE(host.sent[1].t0, host.sent[0].t0 + 70'000 + 400'000);
-    EXPECT_TRUE(host.sent[0].expects_reply);
+    EXPECT_GE(host.sent[1].t0, host.sent[0].t0 + 70'000);
+    EXPECT_LT(host.sent[1].t0, host.sent[0].t0 + 400'000) << "the second copy does not wait for a reply window";
+    EXPECT_LT(host.sent[1].t0 - host.now, (int64_t) timedgrid::kRoundUs + 100'000)
+        << "both first copies inside one round";
+    EXPECT_FALSE(host.sent[0].expects_reply);
     EXPECT_TRUE(host.sent[1].expects_reply);
+}
+
+// The STOP carries the instant of the room's ack window (where the last copy's reply window
+// begins), stamped like a start, so the nodes answer in rank slots; the command itself reports
+// no start.
+TEST_F(Rig, AStopCarriesTheInstantOfTheAckWindowAndReportsNoStart) {
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(5);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(r.start_at_us, 0);
+    const Decoded d = decode(host.sent[0].bytes, key);
+    ASSERT_TRUE(d.ok);
+    const int64_t anchor = (int64_t) d.op.start_round * (int64_t) timedgrid::kRoundUs + d.op.start_offset_us;
+    const int64_t last_end = std::max(host.sent[0].t0, host.sent[1].t0) + 70'000;
+    EXPECT_EQ(anchor, last_end + groupbook::listenWindowMs(2) * 1000 + groupplan::kMotorLeadUs);
 }
 
 // HW 2026-12-17: a STOP is the one command whose delivery is a safety property, and one placed
@@ -446,8 +467,6 @@ TEST_F(Rig, AStopIsNeverHeldAndNeverRefusedForSpread) {
     ASSERT_TRUE(GroupKeyBook::hub().room(8, nullptr, &k8));
     const Decoded d = decode(host.sent[0].bytes, k8);
     ASSERT_TRUE(d.ok);
-    EXPECT_EQ(d.op.start_round, 0u);
-    EXPECT_EQ(d.op.start_offset_us, 0u);
     EXPECT_EQ(d.op.operation, COV_OPERATION__CMD_STOP);
     mac2::LinkSecurity::hub().removeGroupKey(8);
 }
@@ -533,11 +552,9 @@ TEST_F(Rig, ACounterThatIsSpentRefusesInsteadOfWrapping) {
 TEST_F(Rig, APlainStopReportsNoStartInstantEvenThoughTheRoomIsReachable) {
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
-    EXPECT_EQ(r.start_at_us, 0);
+    EXPECT_EQ(r.start_at_us, 0) << "no start: the instant on the frame is only the ack window's";
     const Decoded d = decode(host.sent[0].bytes, key);
     ASSERT_TRUE(d.ok);
-    EXPECT_EQ(d.op.start_round, 0u);
-    EXPECT_EQ(d.op.start_offset_us, 0u);
 }
 
 // With a start, nobody replies between the burst and the train: the placed copy follows the
@@ -553,15 +570,16 @@ TEST_F(Rig, APlacedCopyFollowsTheBurstWithoutAReplyWindowBetween) {
     EXPECT_LT(host.sent[1].t0, burst_end + 400'000) << "slot 19's mark is in what used to be the gap";
 }
 
-// A STOP still waits for the tracker's full response window after the burst.
-TEST_F(Rig, APlacedCopyOfAStopWaitsForTheTrackersFullResponseWindowAfterTheBurst) {
+// A STOP is a train too: its placed copy follows the burst's last copy at once.
+TEST_F(Rig, APlacedCopyOfAStopFollowsTheBurstWithoutAReplyWindowBetween) {
     host.now = 11'000'000;
     host.members[18] = mode_b(19);
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
     const int64_t burst_end = host.now + 20'000 + 16 * 88'000 + 70'000;
     ASSERT_EQ(host.count(Sent::Placed), kStopCopies);
-    EXPECT_GE(host.sent[1].t0, burst_end + 400'000);
+    EXPECT_GE(host.sent[1].t0, burst_end);
+    EXPECT_LT(host.sent[1].t0, burst_end + 400'000);
 }
 
 // ---- completion: acks by (key, FCNT), and the fallback (concept D12) ------------------
