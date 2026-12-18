@@ -1,4 +1,4 @@
-// GroupCoordinator.cpp -- see GroupCoordinator.h.
+﻿// GroupCoordinator.cpp -- see GroupCoordinator.h.
 #include "esphome/components/lora_client/GroupCoordinator.h"
 
 #include <algorithm>
@@ -248,7 +248,11 @@ namespace esphome
         for (size_t i : placed_order)
           busy.push_back({in.member[i].placed_t0_us,
                           in.member[i].placed_t0_us + in.placed_air_us + in.placed_reply_us});
-        for (int rep = 1; rep < kStopCopies; ++rep)
+        // Round by round, every member's repeat of one round before any of the next: when the
+        // transmit pool runs out, each member has had the same number of chances (the pool
+        // refusing one is the end of the repeats, not a reason to try the rest).
+        bool pool_full = false;
+        for (int rep = 1; rep < kStopCopies && !pool_full; ++rep)
           for (size_t i : placed_order)
           {
             const int64_t t0 = in.member[i].placed_t0_us + (int64_t) rep * (int64_t) timedgrid::kRoundUs;
@@ -258,12 +262,14 @@ namespace esphome
               clash = clash || (me.from < b.to && b.from < me.to);
             if (clash)
               continue;
-            if (this->host_.sendPlaced(addrs[i], frame.data(), frame.size(), t0, skey, r.cmd_id, seal,
-                                       /*expects_reply=*/false))
+            if (!this->host_.sendPlaced(addrs[i], frame.data(), frame.size(), t0, skey, r.cmd_id, seal,
+                                        /*expects_reply=*/false))
             {
-              busy.push_back(me);
-              repeat_end_us = std::max(repeat_end_us, me.to);
+              pool_full = true;
+              break;
             }
+            busy.push_back(me);
+            repeat_end_us = std::max(repeat_end_us, me.to);
           }
       }
       for (size_t i = 0; i < addrs.size(); ++i)

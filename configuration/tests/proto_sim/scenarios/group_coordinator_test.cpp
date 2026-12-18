@@ -1,4 +1,4 @@
-// GroupCoordinator (concept sections 7 and 15): one room command from decision to
+﻿// GroupCoordinator (concept sections 7 and 15): one room command from decision to
 // the host's radio calls. The host here is a recorder with a grid anchored at 0, so
 // what the coordinator decided can be read back from the frames it handed over and
 // decoded exactly as a node would.
@@ -93,8 +93,12 @@ struct FakeHost : GroupHost {
         sent.push_back(x);
         return accept;
     }
+    int placed_limit{-1};      // the transmit pool: accepts this many placed frames, then refuses
+    int placed_attempts{0};
     bool sendPlaced(uint8_t m, const uint8_t *f, size_t n, int64_t t0, uint32_t sk, uint32_t g,
                     const mac2::FrameSeal &s, bool expects_reply) override {
+        ++placed_attempts;
+        if (placed_limit >= 0 && count(Sent::Placed) >= placed_limit) return false;
         Sent x; x.kind = Sent::Placed; x.member = m; x.bytes.assign(f, f + n); x.t0 = t0;
         x.expects_reply = expects_reply;
         x.skey = sk; x.gen = g; x.seal = s;
@@ -299,6 +303,22 @@ TEST_F(Rig, AStopIsRepeatedOnEachPlacedMembersNextMarks) {
     }
     for (int i = 2; i < 6; ++i)
         EXPECT_FALSE(host.sent[i].expects_reply) << "a repeat is not answered: the hub may be sending the next copy";
+}
+
+// HW 2026-12-18: the transmit pool held five frames and a two-member STOP wants six, so one
+// copy was refused on every STOP. The repeats go round by round and end at the first refusal:
+// every member keeps the same number of chances and the hub does not keep knocking.
+TEST_F(Rig, AFullPoolEndsTheRepeatsAtTheFirstRefusal) {
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(5);
+    host.placed_limit = 3;                      // both primaries and one repeat, no more
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(host.count(Sent::Placed), 3);
+    EXPECT_EQ(host.placed_attempts, 4) << "one refused attempt, then it stops asking";
+    EXPECT_EQ(host.sent[2].t0, host.sent[0].t0 + (int64_t) timedgrid::kRoundUs);
+    EXPECT_TRUE(r.members[0].queued) << "the primaries are not affected";
+    EXPECT_TRUE(r.members[1].queued);
 }
 
 // Only a STOP is repeated: an ordinary move is idempotent only by its cmd_id and its start is held.

@@ -31,9 +31,9 @@ namespace esphome
     class TxScheduler
     {
     public:
-      // Eight covers the pool (loratx::kPoolSize) plus the burst on air; a full
+      // Twelve covers the pool (loratx::kPoolSize) plus the burst on air; a full
       // table evicts the span that ends first.
-      static constexpr size_t kMaxReservations = 8;
+      static constexpr size_t kMaxReservations = 12;
 
       // ---- the order (send task only) ----
       bool    push(uint8_t slot, int64_t earliest_us, txqueue::Priority priority)

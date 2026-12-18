@@ -21,7 +21,9 @@
 // The transmit buffer pool (review HB25: constants, not global macros).
 namespace loratx
 {
-static constexpr int      kPoolSize    = 5;            // buffers in the TX pool
+// Eight: a STOP to a two-blind room holds six placed copies (a primary and two repeats per
+// member) until their marks, and the pool refused the sixth at five (HW 2026-12-18).
+static constexpr int      kPoolSize    = 8;            // buffers in the TX pool
 static constexpr size_t   kBufferSize  = 256;          // one LoRa frame (<= 255 B) fits
 static constexpr int      kQueueDepth  = 20;           // TX handoff queue entries
 static constexpr uint32_t kBufferMagic = 0xDEADBEEF;   // a pool buffer's integrity mark

@@ -104,7 +104,12 @@ namespace esphome
                       bool expects_reply) override
       {
         LORAListener *l = LORAListener::by_address(member);
-        return l != nullptr && l->group_send_placed(frame, len, t0_us, skey, gen, seal, expects_reply);
+        const bool ok = l != nullptr && l->group_send_placed(frame, len, t0_us, skey, gen, seal, expects_reply);
+        // The slot plan, one line per copy: where on the hub clock it is placed, relative to now.
+        ESP_LOGI(kGroupTag, "placed copy cmd %u for node %u at +%lld ms (%s)%s", (unsigned) gen,
+                 (unsigned) member, (long long) ((t0_us - esp_timer_get_time()) / 1000),
+                 expects_reply ? "answered" : "repeat", ok ? "" : " REFUSED: no free buffer");
+        return ok;
       }
       bool sendUnicast(uint8_t member, const GroupCommand &cmd) override
       {
