@@ -8638,11 +8638,21 @@ TEST_F(RoomGroup, AMemberThatHearsOnlyTheLastCopyStillWaitsForItsSlot) {
     EXPECT_EQ(disp.getReplyNotBeforeUs(), end + 40'000 + 1 * 50'000);
 }
 
-TEST_F(RoomGroup, AnAckOfASingleCopyIsNotStaggered) {
+// HW 2026-12-18: a single placed copy (a STOP) was acked as an ordinary uplink, aimed at the
+// node's next mark ~1.4 s later: outside the hub's 400 ms response window every time. It is
+// answered one reply margin after it was processed, in the hub's window.
+TEST_F(RoomGroup, AnAckOfASingleCopyLeavesOneReplyMarginAfterTheCopy) {
     joinGroup();
+    const int64_t before = nodeclock::nowUs();
     feed(group_cover(101, /*cmd_id=*/9));   // no burst
     EXPECT_EQ(moves(), 1u);
-    EXPECT_EQ(disp.getReplyNotBeforeUs(), 0);
+    const int64_t nb = disp.getReplyNotBeforeUs();
+    EXPECT_GE(nb, before + groupstagger::kReplyMarginUs);
+    EXPECT_LT(nb, nodeclock::nowUs() + groupstagger::kReplyMarginUs + 1) << "one margin, not a slot or a mark";
+}
+
+TEST(GroupStagger, APlacedCopyIsAnsweredOneReplyMarginAfterNow) {
+    EXPECT_EQ(groupstagger::ackPromptUs(1'000'000), 1'040'000);
 }
 
 // F11: a room command's move staggers the first in-move publish by the member's rank.
