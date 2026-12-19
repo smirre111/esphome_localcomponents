@@ -307,3 +307,20 @@ Rollout: node 1 OTA (user's WSL `s_server`, see `docs/rollout-runbook.md` 2a), n
 - Mode A (burst) ack of rank 0 landed ~100-150 ms later than `start - lead - window + 40 ms` predicts (hub log 100..141 ms before the start, window end is 130 ms): the hub's start estimate (P4) probably leaves out a deferral; log planned against actual burst start first.
 - A room command issued while the hub's Mode B supervisor is warming a node up misses that node (it switched receive discipline); the fallback covers it. The supervisor's "retry in 30 s" for the aborted warm-up had not restarted 4 min later.
 - Not yet measured: Mode A drive-edge spread between the two blinds, `esp_timer` stack minima, MIC_FAIL count over a longer run, STOP and SLEEP-member cases (plan section 16 steps 5-7).
+
+## 19. STOP acceptance (2026-12-18/19): a deterministic, slotted STOP
+
+**Problem.** STOP acks took 1.0-5.4 s (second blind structurally > 2 s): a STOP had no ack anchor, so a node answered as an ordinary uplink aimed at its next mark (~1.4 s later, outside the hub's response window), and the planner serialised the members' first copies behind each other's reply windows. A TX pool of 4 also ran dry on the six placed copies (`No free buffers`).
+
+**Built.**
+- Hub: pool of 8 (`loratx::kPoolSize`), 12 reservations; a STOP is a train (first copies back to back on each member's next mark, only the last expects the reply); repeats at +1 round and +2 rounds, round-major, ending at the first refused buffer; one log line per placed copy (`placed copy cmd N for node M at +X ms (answered|repeat)`).
+- Wire: a STOP carries an instant (`start_round/start_offset_us`) = where the room's ack window begins (last copy end + listen window + `kMotorLeadUs`). The hub reports no start for a STOP (`start_at_us` 0).
+- Node (fw 1.1.72): the instant only selects the ack slot (`ackAtStartUs`, rank slot of ONE window; a copy heard after the window answers `ackPromptUs` = now + 40 ms). It never holds, refuses or delays a STOP.
+- Node (fw 1.1.73): a STOP is exempt from the epoch check; the epoch window for moves is +-60 s both sides (offsets of 8-14 s are seen after a boot).
+
+**Measured on the air (dry-run, 10 STOPs mid-move, both nodes in Mode B, fw 1.1.72 + hub 8dbfbdd):** all 20 blind-stops acked, 0.39-1.91 s after the command (node 17 0.39-1.60 s, node 18 0.75-1.91 s); first copies 0.04-1.46 s after the command, the second member 90 ms behind the first; 6 placed copies per STOP, no pool refusals. Not covered: a node that does not ack (unicast fallback path), a live-motor STOP.
+
+**Slot assignment.** Rank = the member's position in the room list, installed with the room key (RAM only); ack time = window start + 40 ms + rank x 50 ms; no other per-node offset, no random backoff for a held reply (CAD still runs). 50 ms because at 45 ms rank 1's CAD hit rank 0's ack tail.
+
+**Still open.** (a) Cascade: an unacked single shot flips a node back to bursts (`single shot unacked`), and a fallback to a Mode B member should go on its mark; no concrete failing case was reproduced in this session, so nothing was changed. (b) TimeSync latency compensation (epoch stamped at enqueue, not at air time; the +-60 s window makes it non-urgent). (c) "Node reset" log wording (cosmetic). (d) node 1 weak link / antenna.
+
