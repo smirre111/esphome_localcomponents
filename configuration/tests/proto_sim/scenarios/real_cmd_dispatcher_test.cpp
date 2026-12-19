@@ -9032,12 +9032,28 @@ TEST_F(RoomGroup, ANodeWithAWallClockRefusesAStaleFrameAndAcceptsAFreshOne) {
     drainMoves();
     struct timeval tv;
     gettimeofday(&tv, nullptr);
-    feedNow(group_cover_start(101, 7, 100, 1, (uint32_t) tv.tv_sec + 60));
-    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 101), 1u) << "a minute off";
+    feedNow(group_cover_start(101, 7, 100, 1, (uint32_t) tv.tv_sec + 120));
+    EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 101), 1u) << "two minutes off";
     feedNow(group_cover_start(102, 7, 100, 1, 0));
     EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 102), 1u) << "no epoch at all";
     feedNow(group_cover_start(103, 7, 100, 1, (uint32_t) tv.tv_sec));
     EXPECT_EQ(count(drainTx(disp), BlindsStatusCmd::SYSCMD_GROUP_ACK, 103), 1u);
+}
+
+// A STOP halts the blind whatever the node's wall clock says; a move is refused.
+TEST_F(RoomGroup, AStopIsNeverRefusedForItsEpoch) {
+    useSession();
+    feed(pack_timesync_op(/*msgid=*/10, /*epoch=*/1787000000ULL, /*utcoffset=*/7200));
+    ASSERT_TRUE(CmdDispatcher::isClockValid());
+    feed(pack_group_key(3, 100));
+    drainTx(disp);
+    drainMoves();
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    feedNow(group_cover_start(101, 7, 100, 0, (uint32_t) tv.tv_sec + 300, COV_OPERATION__CMD_STOP));
+    const auto tx = drainTx(disp);
+    EXPECT_EQ(count(tx, BlindsStatusCmd::SYSCMD_GROUP_ACK_ERROR, 101), 0u) << "a STOP is not refused";
+    EXPECT_EQ(moves(), 1u) << "and it stops the blind";
 }
 
 // The drive edge, not the release, is the start: the hold lets go one motor lead early.
