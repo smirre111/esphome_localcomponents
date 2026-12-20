@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 
 #include <map>
+#include <string>
 #include <vector>
 
 using namespace esphome::lora_tracker;
@@ -113,9 +114,17 @@ struct FakeHost : GroupHost {
     struct Fb { uint8_t member; GroupCommand cmd; uint32_t cmd_id, floor; };
     std::vector<Fb> fallbacks;
     bool fallback_ok{true};
+    std::vector<std::string> order;   // "purge<addr>" / "fallback<addr>" in call order
+    struct Purge { uint8_t member; uint32_t cmd_id; };
+    std::vector<Purge> purges;
     bool sendFallback(uint8_t m, const GroupCommand &c, uint32_t id, uint32_t floor) override {
+        order.push_back("fallback" + std::to_string(m));
         fallbacks.push_back({m, c, id, floor});
         return fallback_ok;
+    }
+    void purgeCover(uint8_t m, uint32_t id) override {
+        order.push_back("purge" + std::to_string(m));
+        purges.push_back({m, id});
     }
     std::vector<uint8_t> clock_refreshes;
     void refreshClock(uint8_t m) override { clock_refreshes.push_back(m); }
@@ -711,6 +720,29 @@ TEST_F(Rig, AFrameTheHostRefusedToQueueGoesToTheMembersAsOrdinaryOpsAtOnce) {
     for (const auto &m : r.members) EXPECT_TRUE(m.fell_back);
     EXPECT_TRUE(coord.tick(fallbackDue(r) + 1).empty()) << "and not a second time on the timer";
     EXPECT_EQ(host.fallbacks.size(), 2u);
+}
+
+// WP3: an older cover op of the member's own is alive when the room command goes out. It
+// must be purged BEFORE the immediate fallback is tried, or the fallback is skipped as "a
+// newer op of its own" and a STOP is lost for that member.
+TEST_F(Rig, TheOlderCoverOpIsPurgedBeforeTheImmediateFallbackAndForEveryFramedMember) {
+    host.accept = false;
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    ASSERT_EQ(host.purges.size(), 2u) << "every framed member, queued or not";
+    for (const auto &p : host.purges) EXPECT_EQ(p.cmd_id, r.cmd_id);
+    ASSERT_EQ(host.order.size(), 4u);
+    EXPECT_EQ(host.order[0].substr(0, 5), "purge");
+    EXPECT_EQ(host.order[1], "fallback" + host.order[0].substr(5)) << "its own purge comes first";
+    EXPECT_EQ(host.order[2].substr(0, 5), "purge");
+    EXPECT_EQ(host.order[3], "fallback" + host.order[2].substr(5));
+}
+
+TEST_F(Rig, AQueuedGroupFrameStillPurgesTheMembersOlderCoverOp) {
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(host.purges.size(), 2u);
+    EXPECT_TRUE(host.fallbacks.empty());
 }
 
 TEST_F(Rig, AMemberWhoseOrdinaryOpIsAlsoDeclinedIsReportedNotSent) {

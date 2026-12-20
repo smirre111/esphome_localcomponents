@@ -321,15 +321,20 @@ TEST(GroupHost, ARoomCommandAloneStopsTheMembersCoverOpFromBeingRetried) {
     EXPECT_EQ(r.tracker.sent_raw.size(), after) << "the overtaken op is not retransmitted";
 }
 
-TEST(GroupHost, AMemberWhoseGroupFrameNeverLeftKeepsItsOwnCoverOp) {
+// WP3 (2026-12-20): the member's own CLOSE was issued BEFORE the room command, so even when
+// the group frame never left, the room command is what the blind must do. The older op is
+// purged and the room command reaches the member as the ordinary op at once. (Before: the
+// older op was kept, the fallback was skipped as "a newer op of its own", and a STOP lost.)
+TEST(GroupHost, AMemberWhoseGroupFrameNeverLeftStillGetsTheRoomCommandOverItsOlderCoverOp) {
     Rig r;
     ASSERT_TRUE(r.a.send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, COV_OPERATION__CMD_CLOSE, 0));
     r.tracker.drop_next_sends = 1;   // the burst is refused by the transmit queue
     const auto res = r.send(kOpen);
     ASSERT_EQ(res.status, GroupCoordinator::Status::Sent);
     EXPECT_FALSE(res.members[0].queued);
-    EXPECT_TRUE(r.a.awaitingAck()) << "nothing overtook it";
-    EXPECT_TRUE(r.tracker.superseded.empty());
+    EXPECT_TRUE(res.members[0].fell_back) << "the room command went out as the ordinary op";
+    EXPECT_FALSE(r.tracker.superseded.empty()) << "the older CLOSE was given way";
+    EXPECT_EQ(r.a.ctl_cmd().generation, res.cmd_id) << "and what is in flight is the room command";
 }
 
 TEST(GroupHost, TheStartIsStatedInTheHubGridsCoordinatesWhateverItsAnchor) {

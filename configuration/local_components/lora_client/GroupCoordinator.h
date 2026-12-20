@@ -99,6 +99,12 @@ namespace esphome
       // member has a newer cover op of its own, or sleeps).
       virtual bool sendFallback(uint8_t member, const GroupCommand &cmd, uint32_t cmd_id,
                                 uint32_t floor_fcnt) = 0;
+      // The room command supersedes every cover op the member had of its own before it
+      // (they were issued earlier, so the room command is what the blind should do), and an
+      // older unicast heard AFTER the room command would run over it. Called for every
+      // member the command frames, queued or not, BEFORE any immediate fallback is tried:
+      // otherwise the fallback is skipped as "a newer op of its own" and a STOP is lost.
+      virtual void purgeCover(uint8_t member, uint32_t cmd_id) = 0;
       // A member answered the group frame with an error. The usual cause is a wall clock that
       // has drifted past the node's tolerance, which only a TimeSync repairs (HW 2026-12-17).
       virtual void refreshClock(uint8_t member) = 0;

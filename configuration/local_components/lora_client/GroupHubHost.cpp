@@ -125,6 +125,12 @@ namespace esphome
                                                       cmd_id, floor_fcnt);
       }
 
+      void purgeCover(uint8_t member, uint32_t cmd_id) override
+      {
+        if (LORAListener *l = LORAListener::by_address(member))
+          l->group_purge_cover_op(cmd_id);
+      }
+
       void refreshClock(uint8_t member) override
       {
         if (LORAListener *l = LORAListener::by_address(member))
@@ -217,10 +223,6 @@ namespace esphome
       for (const auto &m : r.members)
       {
         ++n[(int) m.disp];
-        // A member the room command reaches by group frame gives way in its own channel.
-        if ((m.disp == groupplan::Disp::Burst || m.disp == groupplan::Disp::Placed) && m.queued)
-          if (LORAListener *l = LORAListener::by_address(m.addr))
-            l->group_purge_cover_op(r.cmd_id);
         if (!m.queued && m.disp != groupplan::Disp::Asleep && m.disp != groupplan::Disp::NoSession)
           ESP_LOGW(kGroupTag, "room %u: node %u not queued (%d); ordinary op %s", (unsigned) group_id,
                    (unsigned) m.addr, (int) m.disp, m.fell_back ? "sent instead" : "NOT sent");

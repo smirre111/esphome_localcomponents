@@ -307,6 +307,8 @@ namespace esphome
         p.members[i].addr = addrs[i];
         const bool framed = plan.disp[i] == groupplan::Disp::Burst || plan.disp[i] == groupplan::Disp::Placed;
         p.members[i].expected = framed;
+        if (framed)
+          this->host_.purgeCover(addrs[i], r.cmd_id);
         if (framed && !r.members[i].queued)
         {
           // The pool or queue refused the frame (review I-2): nothing is on the air for
