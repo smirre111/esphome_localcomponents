@@ -20,7 +20,10 @@ public:
         motCmdQueueNew    = xQueueCreate(8, sizeof(MotorCmd_t));
     }
 
-    void  setTargetPosition(float p)                { target_position_ = p; }
+    void  setTargetPosition(float p)                { target_position_ = p; target_mode_ = true; }
+    // Mirrors production (WP7): a plain open/close ends target mode.
+    void  clearTargetPosition()                     { target_mode_ = false; }
+    bool  target_mode() const                       { return target_mode_; }
     float getPosition() const                       { return state_.position_; }
     State getState() const                          { return state_; }
     // Mirrors production (node fw >= 1.1.61): true while the stored position is not trusted.
@@ -135,6 +138,7 @@ private:
     bool  position_unknown_{false};
     State state_;
     float target_position_{0.0f};
+    bool  target_mode_{false};
     bool  geometry_set_{false};
     float axle_{0.0f}, thick_{0.0f}, h_{0.0f};
     uint32_t open_s_{0}, close_s_{0};
