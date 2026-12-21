@@ -360,6 +360,78 @@ TEST_F(Rig, AMoveIsNotRepeated) {
     EXPECT_EQ(host.count(Sent::Placed), 2);
 }
 
+// WP6 (optional, off by default): a node that keeps its receiver open while its motor runs
+// (node CONFIG_BLINDS_RX_WHILE_MOVING) needs no mark, so a STOP is also sent at once, one copy per
+// placed member, back to back, ahead of the train. Off, the STOP is exactly what it was.
+TEST_F(Rig, AnImmediateStopCopyIsOffUnlessAskedFor) {
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(5);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(host.count(Sent::Placed), 2 * kStopCopies);
+}
+
+TEST_F(Rig, AnImmediateStopCopyGoesOutAtOnceAheadOfTheTrain) {
+    coord.setImmediateStop(true);
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(5);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    ASSERT_EQ(host.count(Sent::Placed), 2 + 2 * kStopCopies);
+    // One per member, first in the queue, no mark: now plus a short lead, back to back.
+    EXPECT_NE(host.sent[0].member, host.sent[1].member);
+    EXPECT_GE(host.sent[0].t0, host.now);
+    EXPECT_LT(host.sent[0].t0, host.now + 100'000) << "at once, not at a mark";
+    EXPECT_GE(host.sent[1].t0, host.sent[0].t0 + 70'000);
+    EXPECT_LT(host.sent[1].t0, host.sent[0].t0 + 200'000);
+    EXPECT_FALSE(host.sent[0].expects_reply);
+    EXPECT_FALSE(host.sent[1].expects_reply) << "the train's last copy still holds the response window";
+    for (int i = 0; i < 2; ++i) {
+        EXPECT_EQ(host.sent[i].bytes, host.sent[2].bytes) << "the same sealed frame as the train's";
+        EXPECT_EQ(host.sent[i].gen, host.sent[2].gen) << "one command";
+        EXPECT_EQ(host.sent[i].skey, host.sent[2].skey);
+    }
+    // The train begins after the immediate copies have left the air.
+    for (int i = 2; i < (int) host.sent.size(); ++i)
+        EXPECT_GE(host.sent[i].t0, host.sent[1].t0 + 70'000) << "copy " << i;
+    int answered = 0;
+    for (const auto &s : host.sent) answered += s.expects_reply ? 1 : 0;
+    EXPECT_EQ(answered, 1) << "exactly one copy of the whole STOP is answered";
+}
+
+// A member whose mark falls inside the immediate copies' air gets its train copy after them, not
+// on top of them (the hub has one transmitter).
+TEST_F(Rig, ATrainCopyNeverOverlapsAnImmediateOne) {
+    coord.setImmediateStop(true);
+    host.now = 10'400'000;                       // the next round starts 100 ms from now
+    host.members[17] = mode_b(0);
+    host.members[18] = mode_b(1);
+    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
+    ASSERT_GE(host.count(Sent::Placed), 4);   // marks 47 ms apart: some repeats clash and are dropped
+    for (int i = 2; i < (int) host.sent.size(); ++i)
+        EXPECT_GE(host.sent[i].t0, host.sent[1].t0 + 70'000) << "copy " << i << " starts after the immediate ones";
+}
+
+TEST_F(Rig, AnImmediateStopCopyIsOnlyForAStopToPlacedMembers) {
+    coord.setImmediateStop(true);
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(5);
+    const auto mv = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(mv.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(host.count(Sent::Placed), 2) << "a move is not sent at once";
+
+    FakeHost h2;
+    GroupCoordinator c2{h2, 0x01};
+    c2.setImmediateStop(true);
+    h2.members[17] = mode_a();
+    h2.members[18] = mode_a();
+    const auto st = c2.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(st.status, GroupCoordinator::Status::Sent);
+    EXPECT_EQ(h2.count(Sent::Placed), 0) << "a Mode A member gets its burst, nothing placed";
+    EXPECT_EQ(h2.count(Sent::Burst), 1);
+}
+
 // The fallback waits for the last repeat, or it would run beside copies still to come.
 TEST_F(Rig, TheFallbackOfAStopWaitsForItsLastRepeat) {
     host.members[17] = mode_b(3);

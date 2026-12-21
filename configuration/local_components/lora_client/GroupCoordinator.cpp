@@ -1,4 +1,4 @@
-﻿// GroupCoordinator.cpp -- see GroupCoordinator.h.
+// GroupCoordinator.cpp -- see GroupCoordinator.h.
 #include "esphome/components/lora_client/GroupCoordinator.h"
 
 #include <algorithm>
@@ -130,6 +130,22 @@ namespace esphome
                                               : in.burst_air_end_us + std::max(in.burst_reply_us, in.placed_reply_us))
                                      : now;
       std::vector<size_t> placed_order;   // member indices in the order their copies go out
+      // WP6: the immediate copies of a STOP, one per placed member, back to back from now. The
+      // train begins after them.
+      struct Imm { size_t idx; int64_t t0; };
+      std::vector<Imm> immediate;
+      if (stop && this->immediate_stop_)
+      {
+        int64_t t = now + kImmediateLeadUs;
+        for (size_t i = 0; i < addrs.size(); ++i)
+          if (groupplan::classify(in.member[i]) == groupplan::Disp::Placed)
+          {
+            immediate.push_back({i, t});
+            t += in.placed_air_us + kTrainGuardUs;
+          }
+        if (!immediate.empty())
+          not_before = std::max(not_before, t);
+      }
       {
         std::vector<size_t> todo;
         for (size_t i = 0; i < addrs.size(); ++i)
@@ -234,6 +250,11 @@ namespace esphome
           if (plan.disp[i] == groupplan::Disp::Burst)
             r.members[i].queued = ok;
       }
+      // WP6: immediate copies first (queue order is time order). Never answered: the train's
+      // last copy holds the room's response window. A refusal costs only that extra copy.
+      for (const Imm &m : immediate)
+        this->host_.sendPlaced(addrs[m.idx], frame.data(), frame.size(), m.t0, skey, r.cmd_id, seal,
+                               /*expects_reply=*/false);
       // Placed copies in the order they go out: the tracker's queue is in order, so a copy
       // queued before an earlier mark would hold that one back. Only the LAST of a train is
       // answered (the others reserve their own air only).

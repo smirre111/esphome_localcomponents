@@ -19,6 +19,9 @@ namespace esphome
     public:
       void set_group_id(uint8_t id) { this->group_id_ = id; }
       void add_member(lora_tracker::LORAListener *m) { this->members_.push_back(m); }
+      // Optional (YAML `immediate_stop`): also send a room STOP at once, for nodes built
+      // with CONFIG_BLINDS_RX_WHILE_MOVING. Hub-wide; see GroupHubHost::set_immediate_stop.
+      void set_immediate_stop(bool on);
       uint8_t group_id() const { return this->group_id_; }
       const std::vector<lora_tracker::LORAListener *> &members() const { return this->members_; }
 

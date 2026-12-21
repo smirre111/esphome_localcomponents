@@ -187,6 +187,8 @@ namespace esphome
 
     void GroupHubHost::clearForTest() { this->impl_->coordinator.clearForTest(); }
 
+    void GroupHubHost::set_immediate_stop(bool on) { this->impl_->coordinator.setImmediateStop(on); }
+
     void GroupHubHost::tick()
     {
       Impl &im = *this->impl_;

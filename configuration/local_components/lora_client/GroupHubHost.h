@@ -48,6 +48,11 @@ namespace esphome
       void tick();
       void clearForTest();
 
+      // WP6, optional (YAML `immediate_stop` of a lora_group, default false): a room STOP is
+      // also sent at once to each placed member, for nodes built with
+      // CONFIG_BLINDS_RX_WHILE_MOVING. Hub-wide: any room that asks for it turns it on.
+      void set_immediate_stop(bool on);
+
       // The coordinator's host half; public so a test can drive the interface directly.
       GroupHost &host();
 

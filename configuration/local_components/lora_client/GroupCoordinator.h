@@ -121,6 +121,8 @@ namespace esphome
     // The gap between two consecutive copies of a placed train: the node opens its window a
     // guard before T0, so the next copy may not start sooner than that after the last ends.
     static constexpr int64_t kTrainGuardUs = (int64_t) timedgrid::kGuardUs + 1'000;
+    // An immediate STOP copy leaves this long after the command (the tracker needs a moment).
+    static constexpr int64_t kImmediateLeadUs = 30'000;
 
 
     // Group supersession keys live above the node addresses (1..254).
@@ -164,6 +166,13 @@ namespace esphome
       };
 
       Result command(uint8_t group_id, const GroupCommand &cmd);
+
+      // WP6, optional (default off): a STOP is also sent at once, one copy per placed member
+      // ahead of the train, for nodes that keep their receiver open while the motor runs
+      // (node CONFIG_BLINDS_RX_WHILE_MOVING). A node without it misses that copy and hears the
+      // train as before, a little later (the train starts after the immediate copies).
+      void setImmediateStop(bool on) { immediate_stop_ = on; }
+      bool immediateStop() const { return immediate_stop_; }
 
       // ---- completion (what each group-framed member answered, and the fallback) ----
       //
@@ -213,6 +222,7 @@ namespace esphome
     private:
       GroupHost &host_;
       uint8_t    hub_addr_;
+      bool       immediate_stop_{false};
       std::vector<Pending> pending_;
     };
   }  // namespace lora_tracker

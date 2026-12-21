@@ -1,5 +1,6 @@
 #include "esphome/components/lora_group/lora_group.h"
 
+#include "esphome/components/lora_client/GroupHubHost.h"
 #include "esphome/components/lora_client/GroupKeyBook.h"
 #include "esphome/core/log.h"
 
@@ -21,6 +22,12 @@ namespace esphome
         ESP_LOGE(TAG, "room %u could not be declared (%d)", (unsigned) this->group_id_, (int) r);
         this->mark_failed();
       }
+    }
+
+    void LoraGroup::set_immediate_stop(bool on)
+    {
+      if (on)
+        lora_tracker::GroupHubHost::hub().set_immediate_stop(true);
     }
 
     void LoraGroup::dump_config()
