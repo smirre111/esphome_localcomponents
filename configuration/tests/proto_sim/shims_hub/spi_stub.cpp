@@ -69,6 +69,7 @@ esp_err_t spi_device_transmit(spi_device_handle_t, spi_transaction_t* t) {
 }
 
 esp_err_t gpio_set_direction(gpio_num_t, gpio_mode_t) { return ESP_OK; }
+int gpio_get_level(gpio_num_t) { return 0; }
 esp_err_t gpio_set_level(gpio_num_t, uint32_t)        { return ESP_OK; }
 void      gpio_pad_select_gpio(uint32_t)              {}
 

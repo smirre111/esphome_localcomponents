@@ -502,6 +502,7 @@ namespace esphome
       static constexpr uint32_t kTraceSlots = 128;
       TraceEntry trace_ring_[kTraceSlots]{};
       std::atomic<uint32_t> trace_head_{0};
+      uint32_t dio0_set_high_{0}, dio0_set_low_{0}, dio0_clear_high_{0}, dio0_clear_low_{0};
       uint32_t trace_tail_{0};
       void trace_(uint8_t kind, uint8_t a = 0, uint16_t b = 0, int16_t c = 0, int64_t us = 0);
       void drainTrace_();

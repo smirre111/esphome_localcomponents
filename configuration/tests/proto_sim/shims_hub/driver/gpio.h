@@ -16,6 +16,7 @@ typedef enum {
 extern "C" {
 #endif
 esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode);
+int gpio_get_level(gpio_num_t pin);
 esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level);
 void      gpio_pad_select_gpio(uint32_t pin);
 #ifdef __cplusplus

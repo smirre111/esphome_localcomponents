@@ -988,6 +988,21 @@ void lora_reset(void)
 static uint32_t g_rx_crc_errors = 0;
 uint32_t lora_rxCrcErrors(void) { return g_rx_crc_errors; }
 
+// Diagnostic (2026-12-22): is the SX1278's DIO0 wired to GPIO26? Reads the pin level and the IRQ
+// flags back to back; with DIO0 mapped to RxDone, a set RX_DONE flag must have the pin high.
+void lora_dio0Probe(int *pin_level, uint8_t *irq_flags)
+{
+   static bool configured = false;
+   if (!configured)
+   {
+      esp_rom_gpio_pad_select_gpio(gpio_num_t(CONFIG_DI0));
+      gpio_set_direction(gpio_num_t(CONFIG_DI0), GPIO_MODE_INPUT);
+      configured = true;
+   }
+   *pin_level = gpio_get_level(gpio_num_t(CONFIG_DI0));
+   *irq_flags = (uint8_t) lora_read_reg(REG_IRQ_FLAGS);
+}
+
 void lora_rxCounters(uint16_t *valid_headers, uint16_t *valid_packets)
 {
    *valid_headers = (uint16_t) ((lora_read_reg(0x14) << 8) | lora_read_reg(0x15));

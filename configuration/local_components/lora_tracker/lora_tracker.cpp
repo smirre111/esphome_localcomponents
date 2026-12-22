@@ -235,6 +235,17 @@ namespace esphome
     // moved at a poll (a = headers, b = packets, c = delivered 0/1), C = CRC error total.
     void LORATracker::drainTrace_()
     {
+      {
+        static int64_t last_us = 0;
+        const int64_t now = esp_timer_get_time();
+        if (now - last_us > 30000000)
+        {
+          last_us = now;
+          ESP_LOGW(TAG, "DIO0 probe totals: flag set & pin high %u, flag set & pin low %u, flag clear & pin high %u, flag clear & pin low %u",
+                   (unsigned) this->dio0_set_high_, (unsigned) this->dio0_set_low_,
+                   (unsigned) this->dio0_clear_high_, (unsigned) this->dio0_clear_low_);
+        }
+      }
       const uint32_t head = this->trace_head_.load(std::memory_order_relaxed);
       if (head - this->trace_tail_ > kTraceSlots)
       {
@@ -279,6 +290,16 @@ namespace esphome
       // is never delivered was lost between the radio and here.
       uint16_t cnt_hdr_now = 0, cnt_pkt_now = 0;
       lora_rxCounters(&cnt_hdr_now, &cnt_pkt_now);
+      {
+        int pin = 0; uint8_t fl = 0;
+        lora_dio0Probe(&pin, &fl);
+        const bool rxdone = (fl & LORA_IRQ_FLAG_RX_DONE) != 0;
+        if (rxdone) { if (pin) this->dio0_set_high_++; else this->dio0_set_low_++; }
+        else if (pin) this->dio0_clear_high_++;
+        else this->dio0_clear_low_++;
+        if (rxdone && this->dio0_set_high_ + this->dio0_set_low_ <= 30)
+          ESP_LOGW(TAG, "DIO0 probe: RX_DONE flag set, GPIO26 %s (flags 0x%02x)", pin ? "HIGH" : "low", (unsigned) fl);
+      }
       int rxLen = lora_receive_packet(buf_, sizeof(buf_));
       if (rxLen > 0)
       {
