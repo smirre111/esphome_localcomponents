@@ -324,3 +324,23 @@ Rollout: node 1 OTA (user's WSL `s_server`, see `docs/rollout-runbook.md` 2a), n
 
 **Still open.** (a) Cascade: an unacked single shot flips a node back to bursts (`single shot unacked`), and a fallback to a Mode B member should go on its mark; no concrete failing case was reproduced in this session, so nothing was changed. (b) TimeSync latency compensation (epoch stamped at enqueue, not at air time; the +-60 s window makes it non-urgent). (c) "Node reset" log wording (cosmetic). (d) node 1 weak link / antenna.
 
+
+## 20. STOP latency (2026-12-20..22): what the halt time really is, and WP1-WP6
+
+**Ack time is not halt time.** The hub listens for acks only after the whole STOP train, so a hub-side "ack seen" of 1-3.7 s says nothing about when the blind stopped. The halt is: command to first copy on the air + ~50 ms air + node halt. Measured with node 2's serial (`STOP queued at node time ...` and `Motor halted at node time ...`, both on the node clock that rides the hub clock to ~0.05 s) against the hub log. Pair by index, NOT by the esp tick (that drifts 0.14 s per 21 s cycle).
+
+**Changes (node fw 1.1.74 -> 1.1.78, hub 24a5753 -> 6cfabbb/5908a72):**
+- WP0 (1.1.76): `STOP queued at node time` and `Motor halted at node time (stop N ms, fade asked M ms)` log lines.
+- WP1 (1.1.77): a user STOP halts on a 300 ms fade (`MotorPolicy.h stopFadeMs`); the timer and reversals keep 1000 ms. STOP-to-halt 1.8 s -> 0.4 s.
+- WP2/WP3/WP7: a sysop cmd_id no longer shuts out a cover op; a room command purges every framed member's older cover op first; the target-mode flag is cleared by a plain open/close.
+- WP5 (1.1.78, optional, node `CONFIG_BLINDS_RX_WHILE_MOVING`, default n; the flashed image has it on): while the motor drives the receive window is not closed at its 29 ms end (re-armed; ends on a frame, on motor stop, or after 40 s). A STOP then needs no mark.
+- WP6 (optional, hub `lora_group` `immediate_stop`, default false; on in loradevices.yml): a room STOP also goes out at once, one unanswered copy per placed member, ahead of the train (the train starts after them). Only useful with WP5.
+
+**Result (40 STOPs, node 2 serial, 2026-12-22):** command-to-halt median 0.55 s; 37/40 in 0.46-0.61 s; 3 at 1.5/1.6/1.9 s (halt-after-queue 1.5-1.8 s, i.e. the 1000 ms fade: probably a move ending on its own as the STOP arrived, not confirmed); none >= 2 s. Before: first copy 0.3-1.5 s + halt 0.4-1.8 s, one of ten cycles at 2.5 s. Node 1 has no serial: its halt time is unverified. A hub-side halt metric needs the node log; the ack cannot give it.
+
+**Acks (open, 2026-12-22 analysis).** 5 of 40 STOPs got no ack from one member and fell back to the unicast STOP after ~4.8 s; the blinds had halted. Two different things:
+- Node 17 silent (2 cycles, cmd 31 and 59): node 18 acked in its slot, node 17 never. In two other cycles node 17 acked only on a repeat copy (2.5-2.7 s), i.e. node 1 misses first copies on its weak link (uplink -74 dBm). Most likely it did not hear the STOP or its ack was lost; no node 1 serial to tell.
+- Node 18 silent (3 cycles, cmd 33, 35, 57): node 17's ack reached the hub 50-80 ms before node 2's ack went on the air (node 2: ack sent on time, 0 CAD retries, TX done); node 2's frame is not seen at all, while its next two uplinks (position, battery, 2 s later) were received. Strong node 2 (-42 dBm) behind weak node 17 (-74 dBm), 26 ms after the end of the first frame (acks are 21-24 ms on the air at SF7/BW500, slots 50 ms apart).
+Ruled out: slot overlap (airtime 21-24 ms vs 50 ms slot), hub TX in the window (none until >= 1.3 s later), `RX CRC error` (none logged), WiFi/main-loop stalls (no roam or long-operation lines), node 2 late or CAD-retried (0 retries), TX pool. Suspect, NOT proven: the hub's second frame in quick succession is lost in the reader (`checkReception` polls every ~10 ms, `lora_receive_packet` reads the FIFO in continuous RX; the 2026-12-16/17 fix covered a 12-27 ms spacing, this is the same mechanism at ~26 ms) or by AGC after a weak frame. Next step to separate them: log the modem's valid-header and packet counters (RegRxHeaderCntValue 0x14/0x15, RegRxPacketCntValue 0x16/0x17) per poll: header counter advancing without a delivered frame = lost in handling, no advance = never detected.
+
+**Costs / cautions.** WP5 holds the radio mutex for the whole move: an uplink the node tries to send during a move waits for the receive window and can end as `rx_tx_semaphore stuck ... abandoning TX` after 3 s (seen once at a STOP). Move-time telemetry is the price; WP5 stays optional.
