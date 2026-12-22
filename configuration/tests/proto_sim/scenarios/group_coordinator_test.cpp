@@ -668,7 +668,7 @@ TEST_F(Rig, APlacedCopyOfAStopFollowsTheBurstWithoutAReplyWindowBetween) {
 namespace {
 // What the last unacked burst copy's replies are over by, plus the grace: when the fallback is due.
 int64_t fallbackDue(const GroupCoordinator::Result &r) {
-    return r.start_at_us - groupplan::kMotorLeadUs + kFallbackGraceUs;
+    return r.start_at_us - groupplan::kMotorLeadUs + kMoveFallbackGraceUs;   // a move; a STOP has the shorter grace
 }
 }  // namespace
 
@@ -853,8 +853,8 @@ TEST_F(Rig, TheFallbackOfAModeBRoomWaitsForTheLastPlacedCopysReplies) {
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
     const int64_t last = r.members[1].t0_us + 70'000 + groupbook::listenWindowMs(2) * 1000;
-    EXPECT_TRUE(coord.tick(last + kFallbackGraceUs - 1).empty());
-    EXPECT_EQ(coord.tick(last + kFallbackGraceUs).size(), 2u);
+    EXPECT_TRUE(coord.tick(last + kMoveFallbackGraceUs - 1).empty());
+    EXPECT_EQ(coord.tick(last + kMoveFallbackGraceUs).size(), 2u);
 }
 
 TEST_F(Rig, AStopIsRetriedToo) {
@@ -880,4 +880,24 @@ TEST_F(Rig, AMemberOnTheOrdinaryOpIsNotChasedByTheGroupFallback) {
     const auto ev = coord.tick(fallbackDue(r));
     ASSERT_EQ(ev.size(), 1u);
     EXPECT_EQ(ev[0].addr, 17);
+}
+
+TEST_F(Rig, AMoveWaitsLongerForItsAckThanAStop) {
+    // Hardware 2026-12-22: a move's ack came 1.1-1.7 s after the copy and missed the 1 s grace by
+    // 15-20 ms; a STOP's ack is slotted, and its fallback is the safety net, so it stays short.
+    host.members[17] = mode_b(3);
+    host.members[18] = mode_b(5);
+    auto due_after_last_copy = [&](GroupCommand c) {
+        host.sent.clear();
+        const auto r = coord.command(kRoom, c);
+        EXPECT_EQ(r.status, GroupCoordinator::Status::Sent);
+        int64_t last = 0;
+        for (const auto &s : host.sent) last = std::max(last, s.t0);
+        return coord.pending(kRoom)->fallback_at_us - last;
+    };
+    const int64_t stop_wait = due_after_last_copy(GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    const int64_t move_wait = due_after_last_copy(GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    EXPECT_GE(move_wait - stop_wait, kMoveFallbackGraceUs - kFallbackGraceUs - 1'000)
+        << "a move waits the longer grace, a STOP the short one";
+    EXPECT_GT(kMoveFallbackGraceUs, kFallbackGraceUs);
 }

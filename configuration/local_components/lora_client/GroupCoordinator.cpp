@@ -346,7 +346,7 @@ namespace esphome
       }
       ack_due = std::max(ack_due, repeat_end_us);
       p.start_at_us    = r.start_at_us;
-      p.fallback_at_us = ack_due + kFallbackGraceUs;
+      p.fallback_at_us = ack_due + (stop ? kFallbackGraceUs : kMoveFallbackGraceUs);
       p.expire_at_us   = p.fallback_at_us + kPendingKeepUs;
       this->pending_.push_back(std::move(p));
       return r;

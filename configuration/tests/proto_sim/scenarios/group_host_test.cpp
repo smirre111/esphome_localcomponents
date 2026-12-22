@@ -380,7 +380,7 @@ TEST(GroupHost, AFirstPlacedCopyIsNeverOnAMarkThatHasAlreadyPassed) {
 namespace {
 // The hub clock instant the fallback of `res` is due, for a Mode A room.
 int64_t fallbackDue(const GroupCoordinator::Result &res) {
-    return res.start_at_us - gp::kMotorLeadUs + esphome::lora_tracker::kFallbackGraceUs;
+    return res.start_at_us - gp::kMotorLeadUs + esphome::lora_tracker::kMoveFallbackGraceUs;   // a move
 }
 // A node's ack for a group frame, as the listener's uplink handler receives it.
 void groupAck(Probe &p, const GroupCoordinator::Result &res, bool ok = true) {

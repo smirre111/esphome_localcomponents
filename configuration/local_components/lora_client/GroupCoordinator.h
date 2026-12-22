@@ -113,6 +113,10 @@ namespace esphome
     // How long after the last expected ack the fallback goes out, and how long the
     // completion record is kept for a late ack.
     static constexpr int64_t kFallbackGraceUs = 1'000'000;
+    // A move's ack is not slotted: the node queues it ~0.7 s after the command and sends it
+    // 1.1-1.7 s after receiving (hardware 2026-12-22, 34 moves), so the 1 s grace fell 15-20 ms
+    // short and queued a pointless fallback. A STOP keeps the short grace: it is the safety path.
+    static constexpr int64_t kMoveFallbackGraceUs = 2'000'000;
     // A STOP is a safety command: each placed copy goes out this many times, one round apart
     // (HW 2026-12-17: a single copy lost to a CRC failure under the running motor left a blind
     // moving for 13 s). The node acks and ignores a repeat of a cmd_id it has handled.
