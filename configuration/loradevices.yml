@@ -121,6 +121,9 @@ web_server:
 lora_tracker:
   id: my_lora_tracker
   fleet_key: !secret lora_fleet_key
+  # Hub transmit power in dBm on the RFO pin (0..14, default 8). 14 is the chip's maximum for this pin;
+  # the downlink to node 17 is the weak direction (2026-12-22). Mind the 433 MHz ISM limits.
+  tx_power: 14
 
 
 lora_client:
