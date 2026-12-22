@@ -269,8 +269,11 @@ namespace {
 // exactly what a poll gap is.
 struct RxProbe : LORATracker {
     // One look at the radio (the timeout poll when isr_us is 0) and the main loop's hand-over.
-    void poll(int64_t isr_us = 0) { this->pollRadio_(isr_us); this->checkReception(); }
-    void look(int64_t isr_us = 0) { this->pollRadio_(isr_us); }   // the RX task only
+    void poll(int64_t isr_us = 0) { this->look(isr_us); this->checkReception(); }
+    // The RX task only. A nonzero isr_us is the RxDone edge the ISR stamped before the look.
+    void look(int64_t isr_us = 0) { if (isr_us != 0) this->noteIsrStamp_(isr_us); this->pollRadio_(); }
+    void stamp(int64_t isr_us) { this->noteIsrStamp_(isr_us); }
+    void drainBeforeIdle() { this->readLocked_(esp_timer_get_time(), 0); }
     void handOver() { this->checkReception(); }                   // the main loop only
 };
 
@@ -394,6 +397,100 @@ TEST(RealTrackerRx, AnInterruptStampIsTheRxDoneInstantAndMeetsC2sGate) {
     EXPECT_EQ(t.last_rx_t0_us(), loratiming::t0FromRxDoneUs(7'030'000, 60));
 }
 
+extern uint16_t g_stub_rx_hdr, g_stub_rx_pkt;
+extern uint8_t  g_stub_irq_flags;
+
+TEST(RealTrackerRx, AnEdgeThatFiresWhileTheLookWaitsStillStampsTheFrame) {
+    // The task decides nothing before the read: an edge stamped between the 20 ms timeout and the
+    // FIFO read (e.g. while the look waited for the radio mutex) belongs to the frame it finds.
+    lorahal::rec().reset();
+    proto_sim_timer_set_now_us(3'000'000);
+    RxProbe t;
+    t.look();
+    proto_sim_timer_advance_us(20'000);
+    t.stamp(3'015'000);                          // edge after the timeout wake, before the read
+    lorahal::rec().queueRx(frameOf(40));
+    t.look();                                    // a timeout-style look: no stamp handed in
+    t.handOver();
+    EXPECT_EQ(t.last_rx_done_us(), 3'015'000);
+    EXPECT_LE(t.rx_stamp_uncertainty_us(), 1'000u);
+}
+
+TEST(RealTrackerRx, AStampIsUsedOnceAndAStaleOneIsIgnored) {
+    lorahal::rec().reset();
+    proto_sim_timer_set_now_us(4'000'000);
+    RxProbe t;
+    t.look();
+    proto_sim_timer_advance_us(5'000);
+    lorahal::rec().queueRx(frameOf(30));
+    t.look(4'004'000);
+    t.handOver();
+    EXPECT_EQ(t.last_rx_done_us(), 4'004'000);
+
+    // The next frame is found by a poll with no new edge: it must not inherit the old stamp.
+    proto_sim_timer_advance_us(30'000);
+    lorahal::rec().queueRx(frameOf(30));
+    t.look();
+    t.handOver();
+    EXPECT_NE(t.last_rx_done_us(), 4'004'000) << "a stamp belongs to one frame";
+    EXPECT_GT(t.rx_stamp_uncertainty_us(), 1'000u) << "no edge: the poll estimate";
+
+    // An edge older than 100 ms cannot be this frame's (a frame read by an earlier poll).
+    t.stamp(4'040'000);
+    proto_sim_timer_advance_us(300'000);
+    lorahal::rec().queueRx(frameOf(30));
+    t.look();
+    t.handOver();
+    EXPECT_GT(t.rx_stamp_uncertainty_us(), 1'000u) << "a 260 ms old stamp is ignored";
+}
+
+TEST(RealTrackerRx, AHeaderStillOnTheAirIsNotCountedAsOrphaned) {
+    // A header is counted when it arrives, its packet only ~30 ms later. One look later, with the
+    // packet counted, nothing is orphaned; a header that is still unmatched a look later is.
+    lorahal::rec().reset();
+    proto_sim_timer_set_now_us(5'000'000);
+    g_stub_rx_hdr = 100; g_stub_rx_pkt = 100;
+    RxProbe t;
+    t.look();
+    g_stub_rx_hdr = 101;                         // a header, packet not done yet
+    proto_sim_timer_advance_us(20'000);
+    t.look();
+    EXPECT_EQ(t.orphaned_headers(), 0u) << "seen at one look only: possibly still on the air";
+    g_stub_rx_pkt = 101;                         // it completed
+    proto_sim_timer_advance_us(20'000);
+    t.look();
+    EXPECT_EQ(t.orphaned_headers(), 0u);
+    g_stub_rx_hdr = 102;                         // a header that never completes
+    proto_sim_timer_advance_us(20'000);
+    t.look();
+    EXPECT_EQ(t.orphaned_headers(), 0u);
+    proto_sim_timer_advance_us(20'000);
+    t.look();
+    EXPECT_EQ(t.orphaned_headers(), 1u) << "unmatched for a whole look: orphaned";
+    g_stub_rx_hdr = 0; g_stub_rx_pkt = 0;
+}
+
+TEST(RealTrackerRx, AFrameThatFinishedBeforeACopyIsPreparedIsReadBeforeTheRadioIsIdled) {
+    // Both FIFO bases are 0: preparing a copy overwrites a received frame still in the FIFO.
+    lorahal::rec().reset();
+    proto_sim_timer_set_now_us(6'000'000);
+    RxProbe t;
+    lorahal::rec().queueRx(frameOf(50));
+    g_stub_irq_flags = 0x40;                     // RX_DONE
+    uint8_t copy[20] = {};
+    EXPECT_TRUE(t.preparePacket(copy, sizeof copy));
+    g_stub_irq_flags = 0;
+    t.abortPreparedPacket();
+    t.handOver();
+    EXPECT_EQ(t.last_rx_t0_us() != 0, true) << "the frame was queued and handed over";
+    const auto &c = lorahal::rec().calls;
+    const auto rx = std::find(c.begin(), c.end(), "lora_receive_packet");
+    const auto idle = std::find(c.begin(), c.end(), "lora_idle");
+    ASSERT_NE(rx, c.end());
+    ASSERT_NE(idle, c.end());
+    EXPECT_LT(rx - c.begin(), idle - c.begin()) << "read first, then idle for the copy";
+}
+
 TEST(RealTrackerRx, FramesWaitInTheRingForTheMainLoopAndAreDroppedOnlyWhenItIsFull) {
     // The RX task reads the radio the moment the edge fires; the main loop hands frames to the
     // clients when it gets round to it. Seven frames read before one hand-over: six fit.
@@ -404,6 +501,7 @@ TEST(RealTrackerRx, FramesWaitInTheRingForTheMainLoopAndAreDroppedOnlyWhenItIsFu
     t.look();
     for (int i = 0; i < 7; i++) {
         lorahal::rec().queueRx(frameOf(30 + i));
+        proto_sim_timer_set_now_us(1'000'000 + 1'000 * (i + 1) + 500);   // read just after the edge
         t.look(1'000'000 + 1'000 * (i + 1));
     }
     EXPECT_EQ(t.rx_ring_drops(), 1u) << "the seventh frame found the ring full";

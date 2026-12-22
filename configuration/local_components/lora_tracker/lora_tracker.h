@@ -146,6 +146,8 @@ namespace esphome
 
       /// Setup the FreeRTOS task and the Bluetooth stack.
       void setup() override;
+      // Transmit power in dBm on the RFO pin, from the YAML `tx_power` (default 8, the value the hub has always used).
+      void set_tx_power(int dbm) { this->tx_power_dbm_ = dbm; }
       void dump_config() override;
       float get_setup_priority() const override;
 
@@ -491,6 +493,10 @@ namespace esphome
       bool     cnt_have_{false};
       uint16_t cnt_last_hdr_{0}, cnt_last_pkt_{0};
       uint32_t cnt_hdr_{0}, cnt_pkt_{0}, cnt_delivered_{0}, cnt_logged_gap_{0}, cnt_logged_hdr_gap_{0};
+      // Headers counted by the look BEFORE the last one: a header seen once may belong to a frame still
+      // on the air (25-40 ms at SF7/BW500); one that is older than a look and has no packet is orphaned.
+      uint32_t cnt_hdr_prev_{0};
+      int tx_power_dbm_{8};
       int64_t  last_rx_done_us_{0};
       int64_t  last_rx_t0_us_{0};
       uint32_t last_rx_uncertainty_us_{0};
@@ -516,14 +522,23 @@ namespace esphome
       uint32_t rx_ring_drops_{0};
     public:
       uint32_t rx_ring_drops() const { return this->rx_ring_drops_; }
+      // Headers older than one look that never became a packet (see cnt_hdr_prev_).
+      uint32_t orphaned_headers() const { return this->cnt_hdr_prev_ > this->cnt_pkt_ ? this->cnt_hdr_prev_ - this->cnt_pkt_ : 0; }
     protected:
       uint32_t rx_isr_edges_{0};
       uint32_t rx_isr_reads_{0}, rx_poll_reads_{0};
-      volatile int64_t rx_isr_us_{0};
+      // The RxDone edge instant, written by the ISR as a seqlock (two 32-bit halves and a counter:
+      // a 64-bit access is not atomic on Xtensa, and std::atomic<int64_t> must not be used from an
+      // ISR). A stamp is unconsumed while its sequence differs from rx_isr_taken_.
+      volatile uint32_t rx_isr_seq_{0}, rx_isr_lo_{0}, rx_isr_hi_{0};
+      uint32_t rx_isr_taken_{0};
+      void IRAM_ATTR noteIsrStamp_(int64_t us);
+      int64_t takeIsrStamp_(int64_t now_us);
       TaskHandle_t rx_task_{nullptr};
       static void IRAM_ATTR dio0Isr_(void *arg);
       static void rxTaskEntry_(void *arg);
-      void pollRadio_(int64_t isr_us);
+      void pollRadio_();
+      void readLocked_(int64_t poll_us, int64_t gap_us);
       void spawnRxTask_();
       void reportRxCounters_();
       uint32_t last_gap_us_logged_{0};

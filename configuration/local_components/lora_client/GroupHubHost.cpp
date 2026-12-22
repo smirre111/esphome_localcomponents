@@ -192,6 +192,10 @@ namespace esphome
     void GroupHubHost::tick()
     {
       Impl &im = *this->impl_;
+      // An ack the RX task already read but the main loop has not dispatched yet must count before a
+      // fallback is judged late: hand the queued frames over first (this runs on the main task).
+      if (im.tracker != nullptr)
+        im.tracker->checkReception();
       for (const GroupCoordinator::Event &e : im.coordinator.tick(esp_timer_get_time()))
         ESP_LOGW(kGroupTag, "room %u cmd %u: node %u did not confirm the group frame — %s",
                  (unsigned) e.group_id, (unsigned) e.cmd_id, (unsigned) e.addr,

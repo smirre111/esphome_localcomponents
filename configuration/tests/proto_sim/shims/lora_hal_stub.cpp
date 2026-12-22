@@ -64,7 +64,9 @@ int lora_packetRssi() {
 }
 
 uint32_t lora_rxCrcErrors() { return 0; }
-void lora_rxCounters(uint16_t *h, uint16_t *p) { *h = 0; *p = 0; }
+uint16_t g_stub_rx_hdr = 0, g_stub_rx_pkt = 0;   // a test moves the modem's counters
+uint8_t  g_stub_irq_flags = 0;                   // what lora_readInterrupts reports
+void lora_rxCounters(uint16_t *h, uint16_t *p) { *h = g_stub_rx_hdr; *p = g_stub_rx_pkt; }
 bool lora_dio0AttachIsr(void (*)(void *), void *) { return true; }
 
 float lora_packetSnr() {
@@ -263,7 +265,7 @@ void lora_setInterruptMode(uint8_t pin, uint8_t mode) {
 
 uint8_t lora_readInterrupts() {
     lorahal::rec().note("lora_readInterrupts");
-    return 0;
+    return g_stub_irq_flags;
 }
 
 void lora_clearInterrupts(uint8_t irqFlags) {

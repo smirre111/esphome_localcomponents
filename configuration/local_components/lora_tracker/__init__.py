@@ -39,6 +39,7 @@ CONF_LORA_TRACKER_ID = "lora_tracker_id"
 # (BLINDS_LORA_FLEET_KEY) so an existing setup with no secrets.yaml entry for
 # this keeps working unchanged.
 CONF_FLEET_KEY = "fleet_key"
+CONF_TX_POWER = "tx_power"
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -51,6 +52,9 @@ CONFIG_SCHEMA = (
         {
             cv.GenerateID(): cv.declare_id(LORATracker),
             cv.Optional(CONF_FLEET_KEY, default="LoRaHome"): cv.string_strict,
+            # Hub transmit power in dBm on the RFO pin (0..14). The downlink is the weak direction
+            # (nodes transmit at 17 dBm); mind the 433 MHz ISM limits before raising it.
+            cv.Optional(CONF_TX_POWER, default=8): cv.int_range(min=0, max=14),
         }
     )
 )
@@ -71,6 +75,7 @@ async def to_code(config):
     # so lora_client.cpp's component source never has to contain the real
     # secret — only a named, obviously-a-placeholder dev fallback.
     cg.add_define("LORA_FLEET_KEY", config[CONF_FLEET_KEY])
+    cg.add(var.set_tx_power(config[CONF_TX_POWER]))
 
 
 async def register_client(var: cg.SafeExpType, config: ConfigType) -> cg.SafeExpType:

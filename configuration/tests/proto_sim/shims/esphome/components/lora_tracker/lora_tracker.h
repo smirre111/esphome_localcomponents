@@ -73,6 +73,7 @@ public:
     void setup() override {}
     void dump_config() override {}
     void loop() override {}
+    void checkReception() {}   // production: hands queued uplinks to the clients
 
     // Mirrors the production TxPolicy: the copy count belongs to the FRAME,
     // not to the tracker. The old global setBurstCopies() meant any command

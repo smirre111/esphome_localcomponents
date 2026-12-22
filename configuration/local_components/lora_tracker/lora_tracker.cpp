@@ -151,6 +151,7 @@ namespace esphome
       // hardware yet — see the note on last_rx_done_us() in the header.
       ESP_LOGCONFIG(TAG, "  RX timestamp source: main-loop poll (no DIO0 wired)");
       ESP_LOGCONFIG(TAG, "  worst poll gap so far: %u us", this->worst_poll_gap_us_);
+      ESP_LOGCONFIG(TAG, "  TX power: %d dBm (RFO)", this->tx_power_dbm_);
     }
 
     void LORATracker::setup()
@@ -172,7 +173,7 @@ namespace esphome
       lora_setSignalBandwidth((long) loratiming::kBandwidthHz);
       lora_setSyncWord(loratiming::kSyncWord);
 
-      lora_setTxPower(8, PA_OUTPUT_RFO_PIN);
+      lora_setTxPower(this->tx_power_dbm_, PA_OUTPUT_RFO_PIN);
 
       lora_enableCrc();
 
@@ -256,8 +257,7 @@ namespace esphome
     void IRAM_ATTR LORATracker::dio0Isr_(void *arg)
     {
       LORATracker *self = static_cast<LORATracker *>(arg);
-      self->rx_isr_us_ = esp_timer_get_time();
-      self->rx_isr_edges_++;
+      self->noteIsrStamp_(esp_timer_get_time());
       BaseType_t woken = pdFALSE;
       if (self->rx_task_ != nullptr)
         vTaskNotifyGiveFromISR(self->rx_task_, &woken);
@@ -270,14 +270,8 @@ namespace esphome
       LORATracker *self = static_cast<LORATracker *>(arg);
       for (;;)
       {
-        const bool edge = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20)) != 0;
-        int64_t isr_us = 0;
-        if (edge)
-        {
-          isr_us = self->rx_isr_us_;
-          self->rx_isr_us_ = 0;
-        }
-        self->pollRadio_(isr_us);
+        (void) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));   // the edge, or the 20 ms safety poll
+        self->pollRadio_();
       }
     }
 
@@ -296,24 +290,64 @@ namespace esphome
         ESP_LOGI(TAG, "RX task running, RxDone interrupt on DIO0 (GPIO26)");
     }
 
-    // One look at the radio, on the RX task: read the FIFO + link quality under the radio mutex so
-    // the SPI read can never interleave with a TX copy on the send task, and queue the frame for
-    // the main loop. isr_us is the RxDone edge (0 when this is the timeout poll): then the instant
-    // is exact to the interrupt latency, otherwise it is the midpoint since the previous look.
-    void LORATracker::pollRadio_(int64_t isr_us)
+    // The ISR's side of the stamp: a seqlock, so the task never reads half of a 64-bit time.
+    void IRAM_ATTR LORATracker::noteIsrStamp_(int64_t us)
+    {
+      const uint32_t s = this->rx_isr_seq_;
+      this->rx_isr_seq_ = s + 1;                 // odd: being written
+      this->rx_isr_lo_  = (uint32_t) us;
+      this->rx_isr_hi_  = (uint32_t) ((uint64_t) us >> 32);
+      this->rx_isr_seq_ = s + 2;                 // even: complete
+      this->rx_isr_edges_++;
+    }
+
+    // The newest RxDone edge not yet attributed to a frame, or 0 (none, or too old to be this frame's:
+    // 100 ms is far more than the latency of a read that follows the edge). Taken AFTER the FIFO read:
+    // an edge that fires while the task waits for the radio mutex still belongs to that frame.
+    int64_t LORATracker::takeIsrStamp_(int64_t now_us)
+    {
+      for (int tries = 0; tries < 4; ++tries)
+      {
+        const uint32_t a = this->rx_isr_seq_;
+        if ((a & 1u) != 0u || a == this->rx_isr_taken_)
+          continue;
+        const uint32_t lo = this->rx_isr_lo_, hi = this->rx_isr_hi_;
+        if (this->rx_isr_seq_ != a)
+          continue;
+        this->rx_isr_taken_ = a;
+        const int64_t us = (int64_t) (((uint64_t) hi << 32) | lo);
+        return (us <= now_us && now_us - us < 100000) ? us : 0;
+      }
+      return 0;
+    }
+
+    // One look at the radio: read the FIFO + link quality under the radio mutex so the SPI read can
+    // never interleave with a TX copy on the send task, and queue the frame for the main loop. The
+    // frame's instant is the RxDone edge when one is pending (exact to the interrupt latency),
+    // otherwise the midpoint since the previous look.
+    void LORATracker::pollRadio_()
     {
       const int64_t poll_us = esp_timer_get_time();
       const int64_t gap_us  = this->have_poll_baseline_ ? (poll_us - this->last_poll_us_) : 0;
       this->last_poll_us_        = poll_us;
       this->have_poll_baseline_  = true;
-      if (isr_us == 0 && gap_us > 0 && (uint32_t) gap_us > this->worst_poll_gap_us_)
+      if (gap_us > 0 && (uint32_t) gap_us > this->worst_poll_gap_us_)
         this->worst_poll_gap_us_ = (uint32_t) gap_us;
 
       if (this->radio_mutex_ != nullptr)
         xSemaphoreTake(this->radio_mutex_, portMAX_DELAY);
-      // No mode check: under the mutex the radio is not mid-transmit, and a read while it idles
-      // just finds no RxDone flag. (receive() re-arms RX when it has dropped out of it.)
+      this->readLocked_(poll_us, gap_us);
+      if (this->radio_mutex_ != nullptr)
+        xSemaphoreGive(this->radio_mutex_);
+    }
 
+    // The read itself, with the radio mutex HELD (by pollRadio_, or by preparePacket, which drains a
+    // received frame before it idles the radio for a copy: both FIFO bases are 0, so the transmit
+    // payload would overwrite it). No mode check: under the mutex the radio is not mid-transmit, and
+    // a read while it idles just finds no RxDone flag. Everything that touches cnt_* and the ring's
+    // producer side happens here, so the two callers never overlap.
+    void LORATracker::readLocked_(int64_t poll_us, int64_t gap_us)
+    {
       // Modem counters before the read (see cnt_* in the header): a packet the modem counted that
       // is never delivered was lost between the radio and here.
       uint16_t cnt_hdr_now = 0, cnt_pkt_now = 0;
@@ -327,11 +361,10 @@ namespace esphome
         rssi = lora_packetRssi();
         snr  = lora_packetSnr();
       }
-      if (this->radio_mutex_ != nullptr)
-        xSemaphoreGive(this->radio_mutex_);
 
       const uint16_t d_hdr = (uint16_t) (cnt_hdr_now - this->cnt_last_hdr_);
       const uint16_t d_pkt = (uint16_t) (cnt_pkt_now - this->cnt_last_pkt_);
+      this->cnt_hdr_prev_ = this->cnt_hdr_;   // what the previous look had counted
       if (this->cnt_have_ && d_hdr < 64 && d_pkt < 64)
       {
         this->cnt_hdr_ += d_hdr;
@@ -347,6 +380,7 @@ namespace esphome
         return;
 
       this->cnt_delivered_++;
+      const int64_t isr_us = this->takeIsrStamp_(poll_us);
       if (isr_us != 0) this->rx_isr_reads_++; else this->rx_poll_reads_++;
       const uint32_t head = this->rx_head_.load(std::memory_order_relaxed);
       if (head - this->rx_tail_.load(std::memory_order_acquire) >= kRxSlots)
@@ -368,7 +402,7 @@ namespace esphome
     void LORATracker::reportRxCounters_()
     {
       const uint32_t gap = this->cnt_pkt_ > this->cnt_delivered_ ? this->cnt_pkt_ - this->cnt_delivered_ : 0;
-      const uint32_t hgap = this->cnt_hdr_ > this->cnt_pkt_ ? this->cnt_hdr_ - this->cnt_pkt_ : 0;
+      const uint32_t hgap = this->orphaned_headers();   // settled: see cnt_hdr_prev_
       if (gap > this->cnt_logged_gap_)
       {
         ESP_LOGW(TAG, "RX LOST IN HANDLING: modem counted %u packets, %u delivered (gap %u, last look gap %u us)",
@@ -1460,6 +1494,15 @@ namespace esphome
 
       if (this->radio_mutex_ != nullptr)
         xSemaphoreTake(this->radio_mutex_, portMAX_DELAY);
+      this->trace_('P');   // the radio leaves RX here, 15 ms (kPrepareLeadUs) before its copy fires
+
+      // A frame that finished while this copy waited for the mutex is still in the FIFO, and the
+      // payload written below would overwrite it (both FIFO bases are 0): read it first.
+      if ((lora_readInterrupts() & LORA_IRQ_FLAG_RX_DONE) != 0)
+      {
+        const int64_t now_us = esp_timer_get_time();
+        this->readLocked_(now_us, this->have_poll_baseline_ ? (now_us - this->last_poll_us_) : 0);
+      }
 
       lora_idle();
 
