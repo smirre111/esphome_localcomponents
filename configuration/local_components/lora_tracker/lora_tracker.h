@@ -495,6 +495,17 @@ namespace esphome
       uint32_t last_rx_uncertainty_us_{0};
       uint32_t worst_poll_gap_us_{0};
 
+      // Frame-level trace (diagnostic, 2026-12-22): what the radio did and when, from both the
+      // send task and the main loop, so a missing ack can be lined up against our own TX.
+      // Producers only write a slot (no logging, no allocation); loop() prints them.
+      struct TraceEntry { int64_t us; uint8_t kind; uint8_t a; uint16_t b; int16_t c; };
+      static constexpr uint32_t kTraceSlots = 128;
+      TraceEntry trace_ring_[kTraceSlots]{};
+      std::atomic<uint32_t> trace_head_{0};
+      uint32_t trace_tail_{0};
+      void trace_(uint8_t kind, uint8_t a = 0, uint16_t b = 0, int16_t c = 0, int64_t us = 0);
+      void drainTrace_();
+
       esp_err_t init_memory_pool(void);
 
       // The grid: its anchor and the round / slot arithmetic (hub_grid.h).

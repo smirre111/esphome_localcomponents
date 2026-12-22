@@ -217,8 +217,37 @@ namespace esphome
       // loop to here.
       this->drainTagLatencyReport_();
       this->drainTxAnomalyReport_();
+      this->drainTrace_();
       this->logStackWatermarks_();
       esphome::delay(10);
+    }
+
+    void LORATracker::trace_(uint8_t kind, uint8_t a, uint16_t b, int16_t c, int64_t us)
+    {
+      const uint32_t i = this->trace_head_.fetch_add(1, std::memory_order_relaxed);
+      TraceEntry &e = this->trace_ring_[i % kTraceSlots];
+      e.us = us != 0 ? us : esp_timer_get_time();
+      e.kind = kind; e.a = a; e.b = b; e.c = c;
+    }
+
+    // Prints what trace_() recorded. T/E = our TX copy fired/finished (b = length), A = RX re-armed
+    // after TX, R = frame delivered (a = SRC, b = length << 8 | port, c = RSSI), M = modem counters
+    // moved at a poll (a = headers, b = packets, c = delivered 0/1), C = CRC error total.
+    void LORATracker::drainTrace_()
+    {
+      const uint32_t head = this->trace_head_.load(std::memory_order_relaxed);
+      if (head - this->trace_tail_ > kTraceSlots)
+      {
+        ESP_LOGW(TAG, "TRACE overrun: %u entries lost", (unsigned) (head - this->trace_tail_ - kTraceSlots));
+        this->trace_tail_ = head - kTraceSlots;
+      }
+      while (this->trace_tail_ != head)
+      {
+        const TraceEntry e = this->trace_ring_[this->trace_tail_ % kTraceSlots];
+        this->trace_tail_++;
+        ESP_LOGW(TAG, "TRACE %lld %c a=%u b=%u c=%d", (long long) e.us, (char) e.kind,
+                 (unsigned) e.a, (unsigned) e.b, (int) e.c);
+      }
     }
 
     void LORATracker::checkReception()
@@ -258,6 +287,7 @@ namespace esphome
         this->last_packet_rssi_ = lora_packetRssi();
         this->last_packet_snr_  = lora_packetSnr();
 
+        this->trace_('R', buf_[3], (uint16_t) ((rxLen << 8) | buf_[9]), (int16_t) this->last_packet_rssi_, poll_us);
         this->last_rx_done_us_       = poll_us - gap_us / 2;
         this->last_rx_uncertainty_us_ = (uint32_t) (gap_us / 2);
         // T0 = SFD end, the single timing reference used at both ends. Never
@@ -278,6 +308,8 @@ namespace esphome
           this->cnt_hdr_ += d_hdr;
           this->cnt_pkt_ += d_pkt;
         }
+        if (this->cnt_have_ && (d_hdr != 0 || d_pkt != 0) && rxLen <= 0)
+          this->trace_('M', (uint8_t) d_hdr, d_pkt, 0, poll_us);
         this->cnt_have_ = true;
         this->cnt_last_hdr_ = cnt_hdr_now;
         this->cnt_last_pkt_ = cnt_pkt_now;
@@ -309,6 +341,7 @@ namespace esphome
       const uint32_t crc_errors = lora_rxCrcErrors();
       if (crc_errors != this->last_crc_errors_)
       {
+        this->trace_('C', 0, (uint16_t) crc_errors, 0, poll_us);
         ESP_LOGW(TAG, "RX CRC error (total %u, poll gap %u us)", (unsigned) crc_errors, (unsigned) gap_us);
         this->last_crc_errors_ = crc_errors;
       }
@@ -488,6 +521,7 @@ namespace esphome
           if (this->radio_mutex_ != nullptr)
             xSemaphoreTake(this->radio_mutex_, portMAX_DELAY);
           lora_receive(0);
+          this->trace_('A', 1);
           if (this->radio_mutex_ != nullptr)
             xSemaphoreGive(this->radio_mutex_);
           // Only after a frame somebody answers. Held after a beacon, it sent the
@@ -1183,6 +1217,7 @@ namespace esphome
       if (this->radio_mutex_ != nullptr)
         xSemaphoreTake(this->radio_mutex_, portMAX_DELAY);
       lora_receive(0);             // continuous RX for the duration of the gap
+      this->trace_('A');
       if (this->radio_mutex_ != nullptr)
         xSemaphoreGive(this->radio_mutex_);
 
@@ -1436,8 +1471,10 @@ namespace esphome
 
       this->last_fire_us_ = esp_timer_get_time();   // checked against the stamp
       lora_tx();   // THE fire instant
+      this->trace_('T', 0, 0, 0, this->last_fire_us_);
 
       const int ok = lora_waitTxDone();
+      this->trace_('E');
       if (ok == 0)
       {
         ESP_LOGW(TAG, "TX timeout");
