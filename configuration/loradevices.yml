@@ -253,6 +253,7 @@ lora_group:
   - id: room_wohnzimmer
     subnet_address: 2
     members: [rol_1, rol_2]
+    immediate_stop: true
 
 #mac_address: c4:9e:5f:fe:8c:e0
 
