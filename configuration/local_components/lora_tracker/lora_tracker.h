@@ -486,6 +486,10 @@ namespace esphome
       bool     have_poll_baseline_{false};
       int64_t  last_poll_us_{0};
       uint32_t last_crc_errors_{0};   // lora_rxCrcErrors() as last logged
+      // Modem counters vs frames delivered (diagnostic for lost back-to-back acks, 2026-12-22).
+      bool     cnt_have_{false};
+      uint16_t cnt_last_hdr_{0}, cnt_last_pkt_{0};
+      uint32_t cnt_hdr_{0}, cnt_pkt_{0}, cnt_delivered_{0}, cnt_logged_gap_{0}, cnt_logged_hdr_gap_{0};
       int64_t  last_rx_done_us_{0};
       int64_t  last_rx_t0_us_{0};
       uint32_t last_rx_uncertainty_us_{0};

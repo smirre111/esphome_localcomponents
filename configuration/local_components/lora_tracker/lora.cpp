@@ -988,6 +988,12 @@ void lora_reset(void)
 static uint32_t g_rx_crc_errors = 0;
 uint32_t lora_rxCrcErrors(void) { return g_rx_crc_errors; }
 
+void lora_rxCounters(uint16_t *valid_headers, uint16_t *valid_packets)
+{
+   *valid_headers = (uint16_t) ((lora_read_reg(0x14) << 8) | lora_read_reg(0x15));
+   *valid_packets = (uint16_t) ((lora_read_reg(0x16) << 8) | lora_read_reg(0x17));
+}
+
 int lora_receive_packet(uint8_t *buf, int size)
 {
    int len = 0;

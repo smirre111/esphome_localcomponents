@@ -246,6 +246,10 @@ namespace esphome
       if (this->radio_mutex_ != nullptr)
         xSemaphoreTake(this->radio_mutex_, portMAX_DELAY);
 
+      // Modem counters before the read (see cnt_* in the header): a packet the modem counted that
+      // is never delivered was lost between the radio and here.
+      uint16_t cnt_hdr_now = 0, cnt_pkt_now = 0;
+      lora_rxCounters(&cnt_hdr_now, &cnt_pkt_now);
       int rxLen = lora_receive_packet(buf_, sizeof(buf_));
       if (rxLen > 0)
       {
@@ -265,6 +269,40 @@ namespace esphome
 
       if (this->radio_mutex_ != nullptr)
         xSemaphoreGive(this->radio_mutex_);
+
+      {
+        const uint16_t d_hdr = (uint16_t) (cnt_hdr_now - this->cnt_last_hdr_);
+        const uint16_t d_pkt = (uint16_t) (cnt_pkt_now - this->cnt_last_pkt_);
+        if (this->cnt_have_ && d_hdr < 64 && d_pkt < 64)
+        {
+          this->cnt_hdr_ += d_hdr;
+          this->cnt_pkt_ += d_pkt;
+        }
+        this->cnt_have_ = true;
+        this->cnt_last_hdr_ = cnt_hdr_now;
+        this->cnt_last_pkt_ = cnt_pkt_now;
+        if (rxLen > 0)
+          this->cnt_delivered_++;
+        // Settled on an idle poll only: a frame that completes between the counter read and the
+        // FIFO read is delivered one poll later.
+        if (rxLen <= 0)
+        {
+          const uint32_t gap = this->cnt_pkt_ > this->cnt_delivered_ ? this->cnt_pkt_ - this->cnt_delivered_ : 0;
+          const uint32_t hgap = this->cnt_hdr_ > this->cnt_pkt_ ? this->cnt_hdr_ - this->cnt_pkt_ : 0;
+          if (gap > this->cnt_logged_gap_)
+          {
+            ESP_LOGW(TAG, "RX LOST IN HANDLING: modem counted %u packets, %u delivered (gap %u, poll gap %u us)",
+                     (unsigned) this->cnt_pkt_, (unsigned) this->cnt_delivered_, (unsigned) gap, (unsigned) gap_us);
+            this->cnt_logged_gap_ = gap;
+          }
+          if (hgap > this->cnt_logged_hdr_gap_)
+          {
+            ESP_LOGW(TAG, "RX header without packet: %u headers, %u packets (gap %u, poll gap %u us)",
+                     (unsigned) this->cnt_hdr_, (unsigned) this->cnt_pkt_, (unsigned) hgap, (unsigned) gap_us);
+            this->cnt_logged_hdr_gap_ = hgap;
+          }
+        }
+      }
 
       // A frame with a bad CRC is dropped inside the driver without a trace; count it here so a
       // collision shows up in the log instead of looking like a frame that was never sent.
