@@ -126,6 +126,7 @@ inline BaseType_t xSemaphoreGive(SemaphoreHandle_t)             { return pdTRUE;
 
 // Task notification — no-op.
 inline BaseType_t xTaskNotifyGive(TaskHandle_t) { return pdTRUE; }
+inline void vTaskNotifyGiveFromISR(TaskHandle_t, BaseType_t *w) { if (w) *w = pdFALSE; }
 inline uint32_t ulTaskNotifyTake(BaseType_t, TickType_t) { return 0; }
 inline TickType_t xTaskGetTickCount() { return 0; }
 

@@ -9,6 +9,7 @@
 
 #include <array>
 #include <atomic>
+#include "esp_attr.h"
 #include <mutex>
 #include <string>
 #include <vector>
@@ -502,8 +503,30 @@ namespace esphome
       static constexpr uint32_t kTraceSlots = 128;
       TraceEntry trace_ring_[kTraceSlots]{};
       std::atomic<uint32_t> trace_head_{0};
-      uint32_t dio0_set_high_{0}, dio0_set_low_{0}, dio0_clear_high_{0}, dio0_clear_low_{0};
       uint32_t trace_tail_{0};
+      // RX path (2026-12-22): the SX1278's RxDone interrupt (DIO0, GPIO26) wakes rx_task_, which reads
+      // the FIFO under radio_mutex_ and queues the frame; loop() dispatches it on the main task (the
+      // clients publish, write NVS and schedule, which only the main loop may do). A 20 ms timeout
+      // poll stays as the safety net for a missed edge.
+      struct RxSlot { uint8_t data[255]; uint16_t len; int16_t rssi; float snr; int64_t done_us; uint32_t unc_us; };
+      static constexpr uint32_t kRxSlots = 6;
+      RxSlot rx_ring_[kRxSlots]{};
+      std::atomic<uint32_t> rx_head_{0};
+      std::atomic<uint32_t> rx_tail_{0};
+      uint32_t rx_ring_drops_{0};
+    public:
+      uint32_t rx_ring_drops() const { return this->rx_ring_drops_; }
+    protected:
+      uint32_t rx_isr_edges_{0};
+      uint32_t rx_isr_reads_{0}, rx_poll_reads_{0};
+      volatile int64_t rx_isr_us_{0};
+      TaskHandle_t rx_task_{nullptr};
+      static void IRAM_ATTR dio0Isr_(void *arg);
+      static void rxTaskEntry_(void *arg);
+      void pollRadio_(int64_t isr_us);
+      void spawnRxTask_();
+      void reportRxCounters_();
+      uint32_t last_gap_us_logged_{0};
       void trace_(uint8_t kind, uint8_t a = 0, uint16_t b = 0, int16_t c = 0, int64_t us = 0);
       void drainTrace_();
 

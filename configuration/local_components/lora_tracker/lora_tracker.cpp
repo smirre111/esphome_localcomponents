@@ -186,6 +186,7 @@ namespace esphome
       lora_setInterruptMode(1 /* DIO1 */, LORA_IRQ_DIO1_RXTIMEOUT);
 
       spawn_send_task();
+      this->spawnRxTask_();
       this->setup_done_ = true;
     }
 
@@ -208,6 +209,7 @@ namespace esphome
     {
       if (lora_tx_busy_ == false)
         this->receive();
+      this->checkReception();
       // Section 4.4's broadcast beacon. Cheap and idempotent — it queues at most
       // one frame per beacon round — so it belongs on the loop rather than on a
       // timer of its own.
@@ -235,17 +237,6 @@ namespace esphome
     // moved at a poll (a = headers, b = packets, c = delivered 0/1), C = CRC error total.
     void LORATracker::drainTrace_()
     {
-      {
-        static int64_t last_us = 0;
-        const int64_t now = esp_timer_get_time();
-        if (now - last_us > 30000000)
-        {
-          last_us = now;
-          ESP_LOGW(TAG, "DIO0 probe totals: flag set & pin high %u, flag set & pin low %u, flag clear & pin high %u, flag clear & pin low %u",
-                   (unsigned) this->dio0_set_high_, (unsigned) this->dio0_set_low_,
-                   (unsigned) this->dio0_clear_high_, (unsigned) this->dio0_clear_low_);
-        }
-      }
       const uint32_t head = this->trace_head_.load(std::memory_order_relaxed);
       if (head - this->trace_tail_ > kTraceSlots)
       {
@@ -261,122 +252,188 @@ namespace esphome
       }
     }
 
-    void LORATracker::checkReception()
+    // The RxDone edge: stamp it and wake the RX task. Nothing else, no SPI, no logging (ISR, IRAM).
+    void IRAM_ATTR LORATracker::dio0Isr_(void *arg)
     {
-      // Read the FIFO + link quality under the radio mutex so the SPI burst can
-      // never interleave with a TX copy on the send task.  Dispatch happens
-      // AFTER releasing the mutex: set_response() does crypto, NVS writes and
-      // scheduler work that must not block the radio (and only ever runs on the
-      // main-loop task, so buf_ has no other reader).
-      // Bx: stamp the poll BEFORE touching the radio.
-      //
-      // lora_receive_packet() reads REG_IRQ_FLAGS as its first act, so this is
-      // the closest the poll path gets to "when we learned a packet was
-      // there". RxDone itself happened somewhere in (previous poll, now], so
-      // the estimate is the midpoint of that window and the uncertainty is
-      // half its width. Measuring the gap rather than assuming loop()'s 10 ms
-      // matters: the gap is the delay plus whatever else the main loop did.
+      LORATracker *self = static_cast<LORATracker *>(arg);
+      self->rx_isr_us_ = esp_timer_get_time();
+      self->rx_isr_edges_++;
+      BaseType_t woken = pdFALSE;
+      if (self->rx_task_ != nullptr)
+        vTaskNotifyGiveFromISR(self->rx_task_, &woken);
+      if (woken)
+        portYIELD_FROM_ISR();
+    }
+
+    void LORATracker::rxTaskEntry_(void *arg)
+    {
+      LORATracker *self = static_cast<LORATracker *>(arg);
+      for (;;)
+      {
+        const bool edge = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20)) != 0;
+        int64_t isr_us = 0;
+        if (edge)
+        {
+          isr_us = self->rx_isr_us_;
+          self->rx_isr_us_ = 0;
+        }
+        self->pollRadio_(isr_us);
+      }
+    }
+
+    void LORATracker::spawnRxTask_()
+    {
+      const BaseType_t ret = xTaskCreatePinnedToCore(rxTaskEntry_, "lora_rx", 6144, this, 5, &this->rx_task_, 1);
+      if (ret != pdPASS)
+      {
+        ESP_LOGE(TAG, "Failed to create the RX task; polling from the main loop only");
+        this->rx_task_ = nullptr;
+        return;
+      }
+      if (!lora_dio0AttachIsr(&LORATracker::dio0Isr_, this))
+        ESP_LOGW(TAG, "DIO0 interrupt not attached; the RX task polls every 20 ms");
+      else
+        ESP_LOGI(TAG, "RX task running, RxDone interrupt on DIO0 (GPIO26)");
+    }
+
+    // One look at the radio, on the RX task: read the FIFO + link quality under the radio mutex so
+    // the SPI read can never interleave with a TX copy on the send task, and queue the frame for
+    // the main loop. isr_us is the RxDone edge (0 when this is the timeout poll): then the instant
+    // is exact to the interrupt latency, otherwise it is the midpoint since the previous look.
+    void LORATracker::pollRadio_(int64_t isr_us)
+    {
       const int64_t poll_us = esp_timer_get_time();
       const int64_t gap_us  = this->have_poll_baseline_ ? (poll_us - this->last_poll_us_) : 0;
       this->last_poll_us_        = poll_us;
       this->have_poll_baseline_  = true;
-      if (gap_us > 0 && (uint32_t) gap_us > this->worst_poll_gap_us_)
+      if (isr_us == 0 && gap_us > 0 && (uint32_t) gap_us > this->worst_poll_gap_us_)
         this->worst_poll_gap_us_ = (uint32_t) gap_us;
 
       if (this->radio_mutex_ != nullptr)
         xSemaphoreTake(this->radio_mutex_, portMAX_DELAY);
+      // No mode check: under the mutex the radio is not mid-transmit, and a read while it idles
+      // just finds no RxDone flag. (receive() re-arms RX when it has dropped out of it.)
 
       // Modem counters before the read (see cnt_* in the header): a packet the modem counted that
       // is never delivered was lost between the radio and here.
       uint16_t cnt_hdr_now = 0, cnt_pkt_now = 0;
       lora_rxCounters(&cnt_hdr_now, &cnt_pkt_now);
-      {
-        int pin = 0; uint8_t fl = 0;
-        lora_dio0Probe(&pin, &fl);
-        const bool rxdone = (fl & LORA_IRQ_FLAG_RX_DONE) != 0;
-        if (rxdone) { if (pin) this->dio0_set_high_++; else this->dio0_set_low_++; }
-        else if (pin) this->dio0_clear_high_++;
-        else this->dio0_clear_low_++;
-        if (rxdone && this->dio0_set_high_ + this->dio0_set_low_ <= 30)
-          ESP_LOGW(TAG, "DIO0 probe: RX_DONE flag set, GPIO26 %s (flags 0x%02x)", pin ? "HIGH" : "low", (unsigned) fl);
-      }
-      int rxLen = lora_receive_packet(buf_, sizeof(buf_));
+      uint8_t tmp[255];
+      const int rxLen = lora_receive_packet(tmp, sizeof(tmp));
+      int rssi = 0;
+      float snr = 0.0f;
       if (rxLen > 0)
       {
-        // F-11: cache link quality for this packet before dispatch so clients
-        // can publish it to Home Assistant.
-        this->last_packet_rssi_ = lora_packetRssi();
-        this->last_packet_snr_  = lora_packetSnr();
-
-        this->trace_('R', buf_[3], (uint16_t) ((rxLen << 8) | buf_[9]), (int16_t) this->last_packet_rssi_, poll_us);
-        this->last_rx_done_us_       = poll_us - gap_us / 2;
-        this->last_rx_uncertainty_us_ = (uint32_t) (gap_us / 2);
-        // T0 = SFD end, the single timing reference used at both ends. Never
-        // decomposed by hand — LoraTiming.h owns the symbol arithmetic, and
-        // PL is the length the radio reports, which excludes the CRC.
-        this->last_rx_t0_us_ =
-            loratiming::t0FromRxDoneUs(this->last_rx_done_us_, (uint32_t) rxLen);
+        rssi = lora_packetRssi();
+        snr  = lora_packetSnr();
       }
-
       if (this->radio_mutex_ != nullptr)
         xSemaphoreGive(this->radio_mutex_);
 
+      const uint16_t d_hdr = (uint16_t) (cnt_hdr_now - this->cnt_last_hdr_);
+      const uint16_t d_pkt = (uint16_t) (cnt_pkt_now - this->cnt_last_pkt_);
+      if (this->cnt_have_ && d_hdr < 64 && d_pkt < 64)
       {
-        const uint16_t d_hdr = (uint16_t) (cnt_hdr_now - this->cnt_last_hdr_);
-        const uint16_t d_pkt = (uint16_t) (cnt_pkt_now - this->cnt_last_pkt_);
-        if (this->cnt_have_ && d_hdr < 64 && d_pkt < 64)
-        {
-          this->cnt_hdr_ += d_hdr;
-          this->cnt_pkt_ += d_pkt;
-        }
-        if (this->cnt_have_ && (d_hdr != 0 || d_pkt != 0) && rxLen <= 0)
-          this->trace_('M', (uint8_t) d_hdr, d_pkt, 0, poll_us);
-        this->cnt_have_ = true;
-        this->cnt_last_hdr_ = cnt_hdr_now;
-        this->cnt_last_pkt_ = cnt_pkt_now;
-        if (rxLen > 0)
-          this->cnt_delivered_++;
-        // Settled on an idle poll only: a frame that completes between the counter read and the
-        // FIFO read is delivered one poll later.
-        if (rxLen <= 0)
-        {
-          const uint32_t gap = this->cnt_pkt_ > this->cnt_delivered_ ? this->cnt_pkt_ - this->cnt_delivered_ : 0;
-          const uint32_t hgap = this->cnt_hdr_ > this->cnt_pkt_ ? this->cnt_hdr_ - this->cnt_pkt_ : 0;
-          if (gap > this->cnt_logged_gap_)
-          {
-            ESP_LOGW(TAG, "RX LOST IN HANDLING: modem counted %u packets, %u delivered (gap %u, poll gap %u us)",
-                     (unsigned) this->cnt_pkt_, (unsigned) this->cnt_delivered_, (unsigned) gap, (unsigned) gap_us);
-            this->cnt_logged_gap_ = gap;
-          }
-          if (hgap > this->cnt_logged_hdr_gap_)
-          {
-            ESP_LOGW(TAG, "RX header without packet: %u headers, %u packets (gap %u, poll gap %u us)",
-                     (unsigned) this->cnt_hdr_, (unsigned) this->cnt_pkt_, (unsigned) hgap, (unsigned) gap_us);
-            this->cnt_logged_hdr_gap_ = hgap;
-          }
-        }
+        this->cnt_hdr_ += d_hdr;
+        this->cnt_pkt_ += d_pkt;
       }
+      if (this->cnt_have_ && (d_hdr != 0 || d_pkt != 0) && rxLen <= 0)
+        this->trace_('M', (uint8_t) d_hdr, d_pkt, 0, poll_us);
+      this->cnt_have_ = true;
+      this->cnt_last_hdr_ = cnt_hdr_now;
+      this->cnt_last_pkt_ = cnt_pkt_now;
+      this->last_gap_us_logged_ = (uint32_t) gap_us;
+      if (rxLen <= 0)
+        return;
 
-      // A frame with a bad CRC is dropped inside the driver without a trace; count it here so a
-      // collision shows up in the log instead of looking like a frame that was never sent.
+      this->cnt_delivered_++;
+      if (isr_us != 0) this->rx_isr_reads_++; else this->rx_poll_reads_++;
+      const uint32_t head = this->rx_head_.load(std::memory_order_relaxed);
+      if (head - this->rx_tail_.load(std::memory_order_acquire) >= kRxSlots)
+      {
+        this->rx_ring_drops_++;   // the main loop is that far behind; report it from there
+        return;
+      }
+      RxSlot &s = this->rx_ring_[head % kRxSlots];
+      memcpy(s.data, tmp, (size_t) rxLen);
+      s.len     = (uint16_t) rxLen;
+      s.rssi    = (int16_t) rssi;
+      s.snr     = snr;
+      s.done_us = isr_us != 0 ? isr_us : poll_us - gap_us / 2;
+      s.unc_us  = isr_us != 0 ? 200u : (uint32_t) (gap_us / 2);
+      this->rx_head_.store(head + 1, std::memory_order_release);
+    }
+
+    // Counter and CRC reports, on the main loop (logging stays off the RX task).
+    void LORATracker::reportRxCounters_()
+    {
+      const uint32_t gap = this->cnt_pkt_ > this->cnt_delivered_ ? this->cnt_pkt_ - this->cnt_delivered_ : 0;
+      const uint32_t hgap = this->cnt_hdr_ > this->cnt_pkt_ ? this->cnt_hdr_ - this->cnt_pkt_ : 0;
+      if (gap > this->cnt_logged_gap_)
+      {
+        ESP_LOGW(TAG, "RX LOST IN HANDLING: modem counted %u packets, %u delivered (gap %u, last look gap %u us)",
+                 (unsigned) this->cnt_pkt_, (unsigned) this->cnt_delivered_, (unsigned) gap, (unsigned) this->last_gap_us_logged_);
+        this->cnt_logged_gap_ = gap;
+      }
+      if (hgap > this->cnt_logged_hdr_gap_)
+      {
+        ESP_LOGW(TAG, "RX header without packet: %u headers, %u packets (gap %u)",
+                 (unsigned) this->cnt_hdr_, (unsigned) this->cnt_pkt_, (unsigned) hgap);
+        this->cnt_logged_hdr_gap_ = hgap;
+      }
       const uint32_t crc_errors = lora_rxCrcErrors();
       if (crc_errors != this->last_crc_errors_)
       {
-        this->trace_('C', 0, (uint16_t) crc_errors, 0, poll_us);
-        ESP_LOGW(TAG, "RX CRC error (total %u, poll gap %u us)", (unsigned) crc_errors, (unsigned) gap_us);
+        this->trace_('C', 0, (uint16_t) crc_errors, 0);
+        ESP_LOGW(TAG, "RX CRC error (total %u)", (unsigned) crc_errors);
         this->last_crc_errors_ = crc_errors;
       }
-
-      if (rxLen > 0)
+      static uint32_t drops_logged = 0;
+      if (this->rx_ring_drops_ != drops_logged)
       {
+        ESP_LOGW(TAG, "RX ring full: %u frames dropped (main loop behind)", (unsigned) this->rx_ring_drops_);
+        drops_logged = this->rx_ring_drops_;
+      }
+      static int64_t last_stat_us = 0;
+      const int64_t now = esp_timer_get_time();
+      if (now - last_stat_us > 60000000)
+      {
+        last_stat_us = now;
+        ESP_LOGI(TAG, "RX path: %u edges, %u frames read on an edge, %u on the timeout poll, ring drops %u",
+                 (unsigned) this->rx_isr_edges_, (unsigned) this->rx_isr_reads_, (unsigned) this->rx_poll_reads_,
+                 (unsigned) this->rx_ring_drops_);
+      }
+    }
+
+    // Main loop: hand the frames the RX task queued to the clients.
+    void LORATracker::checkReception()
+    {
+      this->reportRxCounters_();
+      for (;;)
+      {
+        const uint32_t tail = this->rx_tail_.load(std::memory_order_relaxed);
+        if (tail == this->rx_head_.load(std::memory_order_acquire))
+          return;
+        const RxSlot &s = this->rx_ring_[tail % kRxSlots];
+        const int rxLen = (int) s.len;
+        memcpy(this->buf_, s.data, (size_t) rxLen);
+        // F-11: cache link quality for this packet before dispatch so clients can publish it.
+        this->last_packet_rssi_ = s.rssi;
+        this->last_packet_snr_  = s.snr;
+        this->last_rx_done_us_        = s.done_us;
+        this->last_rx_uncertainty_us_ = s.unc_us;
+        // T0 = SFD end, the single timing reference used at both ends. Never decomposed by hand;
+        // LoraTiming.h owns the symbol arithmetic, and PL excludes the CRC.
+        this->last_rx_t0_us_ = loratiming::t0FromRxDoneUs(this->last_rx_done_us_, (uint32_t) rxLen);
+        this->trace_('R', buf_[3], (uint16_t) ((rxLen << 8) | buf_[9]), (int16_t) this->last_packet_rssi_, s.done_us);
+        this->rx_tail_.store(tail + 1, std::memory_order_release);
+
         const float packetStrength = this->last_packet_rssi_ + this->last_packet_snr_ * 0.25f;
         ESP_LOGD(TAG, "Received packet: %d B, RSSI %d, SNR %.2f, estimated strength %.2f dBm",
                  rxLen, (int) this->last_packet_rssi_, this->last_packet_snr_, packetStrength);
 
-        // MAC-0 demultiplexes by SRC once (UplinkDemux.h, review HB23): the
-        // frame reaches only the listener it came from (a REGISTER, matched on
-        // the MAC in its body, reaches all of them), not every listener's full
-        // decode.
+        // MAC-0 demultiplexes by SRC once (UplinkDemux.h, review HB23): the frame reaches only the
+        // listener it came from (a REGISTER, matched on the MAC in its body, reaches all of them).
         (void) uplinkdemux::dispatch(
             buf_, (size_t) rxLen, this->clients_,
             [](const LORAClient *c) { return c->short_address(); },
@@ -600,10 +657,6 @@ namespace esphome
       if (this->radio_mutex_ != nullptr)
         xSemaphoreGive(this->radio_mutex_);
 
-      if (mode == DeviceMode::ReceiveSingle || mode == DeviceMode::ReceiveContinous)
-      {
-        checkReception();
-      }
 
       // ESP_LOGI(TAG, ". : %d", mode);
     }

@@ -80,7 +80,7 @@ float lora_packetSnr(void);
 uint32_t lora_rxCrcErrors(void);
 /** The modem's own counters (RegRxHeaderCntValue 0x14/15, RegRxPacketCntValue 0x16/17), diagnostics only. */
 void lora_rxCounters(uint16_t *valid_headers, uint16_t *valid_packets);
-void lora_dio0Probe(int *pin_level, uint8_t *irq_flags);
+bool lora_dio0AttachIsr(void (*isr)(void *), void *arg);
 size_t lora_write(uint8_t byte);
 size_t lora_write(const uint8_t *buffer, size_t size);
 void lora_receive(void);

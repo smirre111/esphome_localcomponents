@@ -268,7 +268,10 @@ namespace {
 // tests call it directly and move the harness clock between calls, which is
 // exactly what a poll gap is.
 struct RxProbe : LORATracker {
-    void poll() { this->checkReception(); }
+    // One look at the radio (the timeout poll when isr_us is 0) and the main loop's hand-over.
+    void poll(int64_t isr_us = 0) { this->pollRadio_(isr_us); this->checkReception(); }
+    void look(int64_t isr_us = 0) { this->pollRadio_(isr_us); }   // the RX task only
+    void handOver() { this->checkReception(); }                   // the main loop only
 };
 
 std::vector<uint8_t> frameOf(size_t n) { return std::vector<uint8_t>(n, 0x5A); }
@@ -359,23 +362,54 @@ TEST(RealTrackerRx, TheWorstGapIsAHighWaterMark) {
 }
 
 TEST(RealTrackerRx, ThePollPathCannotMeetC2sGate) {
-    // Stated as a test so the claim is checked rather than remembered. C2 wants
-    // T0 to ±1 ms; a 10 ms poll gives ±5 ms at best, and that is the NOMINAL
-    // gap. Closing it needs DIO0 wired to the ESP32 and an ISR stamp — a
-    // hardware change, since DIO0 is not in the hub's pin map at all.
+    // The timeout poll (no interrupt edge) keeps the old bound: C2 wants T0 to +-1 ms and a
+    // 10 ms poll gives +-5 ms at best.
     lorahal::rec().reset();
     proto_sim_timer_set_now_us(0);
 
     RxProbe t;
     t.poll();
-    proto_sim_timer_advance_us(10'000);          // the nominal loop() delay
+    proto_sim_timer_advance_us(10'000);          // the nominal gap
     lorahal::rec().queueRx(frameOf(60));
     t.poll();
 
-    EXPECT_GT(t.rx_stamp_uncertainty_us(), 1'000u)
-        << "if this ever passes, the poll path got faster than C2's gate and "
-           "the ISR work can be reconsidered";
+    EXPECT_GT(t.rx_stamp_uncertainty_us(), 1'000u);
     EXPECT_EQ(t.rx_stamp_uncertainty_us(), 5'000u);
+}
+
+TEST(RealTrackerRx, AnInterruptStampIsTheRxDoneInstantAndMeetsC2sGate) {
+    // DIO0 is wired (GPIO26): the RxDone edge is stamped in the ISR, so the frame carries that
+    // instant however late the radio is read, and the uncertainty is the interrupt latency.
+    lorahal::rec().reset();
+    proto_sim_timer_set_now_us(7'000'000);
+
+    RxProbe t;
+    t.poll();
+    proto_sim_timer_advance_us(80'000);          // a stalled main loop between the edge and the read
+    lorahal::rec().queueRx(frameOf(60));
+    t.poll(/*isr_us=*/7'030'000);
+
+    EXPECT_EQ(t.last_rx_done_us(), 7'030'000);
+    EXPECT_LE(t.rx_stamp_uncertainty_us(), 1'000u);
+    EXPECT_EQ(t.last_rx_t0_us(), loratiming::t0FromRxDoneUs(7'030'000, 60));
+}
+
+TEST(RealTrackerRx, FramesWaitInTheRingForTheMainLoopAndAreDroppedOnlyWhenItIsFull) {
+    // The RX task reads the radio the moment the edge fires; the main loop hands frames to the
+    // clients when it gets round to it. Seven frames read before one hand-over: six fit.
+    lorahal::rec().reset();
+    proto_sim_timer_set_now_us(1'000'000);
+
+    RxProbe t;
+    t.look();
+    for (int i = 0; i < 7; i++) {
+        lorahal::rec().queueRx(frameOf(30 + i));
+        t.look(1'000'000 + 1'000 * (i + 1));
+    }
+    EXPECT_EQ(t.rx_ring_drops(), 1u) << "the seventh frame found the ring full";
+    t.handOver();
+    EXPECT_EQ(t.last_rx_done_us(), 1'006'000) << "the last frame that fitted is the one handed over last";
+    EXPECT_EQ(t.rx_ring_drops(), 1u);
 }
 
 // ---------------------------------------------------------------------------

@@ -988,19 +988,22 @@ void lora_reset(void)
 static uint32_t g_rx_crc_errors = 0;
 uint32_t lora_rxCrcErrors(void) { return g_rx_crc_errors; }
 
-// Diagnostic (2026-12-22): is the SX1278's DIO0 wired to GPIO26? Reads the pin level and the IRQ
-// flags back to back; with DIO0 mapped to RxDone, a set RX_DONE flag must have the pin high.
-void lora_dio0Probe(int *pin_level, uint8_t *irq_flags)
+// RxDone interrupt: DIO0 (GPIO26, mapped to RxDone while receiving) rising edge. Verified wired on
+// the hub board 2026-12-22 (17/17 RX_DONE flags had the pin high, never high with the flag clear).
+bool lora_dio0AttachIsr(void (*isr)(void *), void *arg)
 {
-   static bool configured = false;
-   if (!configured)
-   {
-      esp_rom_gpio_pad_select_gpio(gpio_num_t(CONFIG_DI0));
-      gpio_set_direction(gpio_num_t(CONFIG_DI0), GPIO_MODE_INPUT);
-      configured = true;
-   }
-   *pin_level = gpio_get_level(gpio_num_t(CONFIG_DI0));
-   *irq_flags = (uint8_t) lora_read_reg(REG_IRQ_FLAGS);
+   gpio_config_t io = {};
+   io.pin_bit_mask = 1ULL << CONFIG_DI0;
+   io.mode = GPIO_MODE_INPUT;
+   io.pull_up_en = GPIO_PULLUP_DISABLE;
+   io.pull_down_en = GPIO_PULLDOWN_DISABLE;
+   io.intr_type = GPIO_INTR_POSEDGE;
+   if (gpio_config(&io) != ESP_OK)
+      return false;
+   const esp_err_t e = gpio_install_isr_service(0);   // ESPHome may have installed it already
+   if (e != ESP_OK && e != ESP_ERR_INVALID_STATE)
+      return false;
+   return gpio_isr_handler_add(gpio_num_t(CONFIG_DI0), isr, arg) == ESP_OK;
 }
 
 void lora_rxCounters(uint16_t *valid_headers, uint16_t *valid_packets)

@@ -17,6 +17,13 @@ extern "C" {
 #endif
 esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode);
 int gpio_get_level(gpio_num_t pin);
+typedef struct { uint64_t pin_bit_mask; gpio_mode_t mode; int pull_up_en; int pull_down_en; int intr_type; } gpio_config_t;
+#define GPIO_PULLUP_DISABLE 0
+#define GPIO_PULLDOWN_DISABLE 0
+#define GPIO_INTR_POSEDGE 1
+esp_err_t gpio_config(const gpio_config_t *cfg);
+esp_err_t gpio_install_isr_service(int flags);
+esp_err_t gpio_isr_handler_add(gpio_num_t pin, void (*isr)(void *), void *arg);
 esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level);
 void      gpio_pad_select_gpio(uint32_t pin);
 #ifdef __cplusplus
