@@ -121,11 +121,10 @@ web_server:
 lora_tracker:
   id: my_lora_tracker
   fleet_key: !secret lora_fleet_key
-  # Hub transmit power in dBm (2..10). RFO at 8 dBm is the known-good setting. PA_BOOST at 10 dBm was
-  # tried on 2026-12-23: node 17 gave no answer until the hub was rolled back and the node reset, so
-  # which pin feeds the antenna is still open. Do not change it without a way back. 433 MHz: 10 mW ERP.
-  pa_pin: RFO
-  tx_power: 8
+  # Hub transmit power in dBm (2..10). The antenna is on PA_BOOST: the 2026-12-23 pin comparison on
+  # node 18 gave -44 dBm on PA_BOOST 8, -59 on RFO 8 (leakage only). 433 MHz limit: 10 mW ERP.
+  pa_pin: PA_BOOST
+  tx_power: 10
 
 
 lora_client:
