@@ -151,7 +151,7 @@ namespace esphome
       // hardware yet — see the note on last_rx_done_us() in the header.
       ESP_LOGCONFIG(TAG, "  RX timestamp source: main-loop poll (no DIO0 wired)");
       ESP_LOGCONFIG(TAG, "  worst poll gap so far: %u us", this->worst_poll_gap_us_);
-      ESP_LOGCONFIG(TAG, "  TX power: %d dBm (RFO)", this->tx_power_dbm_);
+      ESP_LOGCONFIG(TAG, "  TX power: %d dBm (%s)", this->tx_power_dbm_, this->pa_boost_ ? "PA_BOOST" : "RFO");
     }
 
     void LORATracker::setup()
@@ -173,7 +173,7 @@ namespace esphome
       lora_setSignalBandwidth((long) loratiming::kBandwidthHz);
       lora_setSyncWord(loratiming::kSyncWord);
 
-      lora_setTxPower(this->tx_power_dbm_, PA_OUTPUT_RFO_PIN);
+      lora_setTxPower(this->tx_power_dbm_, this->pa_pin_());
 
       lora_enableCrc();
 
@@ -275,12 +275,14 @@ namespace esphome
       }
     }
 
+    int LORATracker::pa_pin_() const { return this->pa_boost_ ? PA_OUTPUT_PA_BOOST_PIN : PA_OUTPUT_RFO_PIN; }
+
     void LORATracker::override_tx_power(int dbm)
     {
-      const int level = dbm < 0 ? 0 : (dbm > 14 ? 14 : dbm);
+      const int level = dbm < 2 ? 2 : (dbm > 10 ? 10 : dbm);
       if (this->radio_mutex_ != nullptr)
         xSemaphoreTake(this->radio_mutex_, portMAX_DELAY);
-      lora_setTxPower(level, PA_OUTPUT_RFO_PIN);
+      lora_setTxPower(level, this->pa_pin_());
       if (this->radio_mutex_ != nullptr)
         xSemaphoreGive(this->radio_mutex_);
       ESP_LOGW(TAG, "TX power now %d dBm (configured %d)", level, this->tx_power_dbm_);

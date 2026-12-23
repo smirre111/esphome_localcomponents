@@ -148,8 +148,10 @@ namespace esphome
       void setup() override;
       // Transmit power in dBm on the RFO pin, from the YAML `tx_power` (default 8, the value the hub has always used).
       void set_tx_power(int dbm) { this->tx_power_dbm_ = dbm; }
+      // Which SX127x output feeds the antenna. TTGO LoRa32: PA_BOOST only (RFO is not connected).
+      void set_pa_boost(bool boost) { this->pa_boost_ = boost; }
       // Bench only (CAD probe test): a temporary TX power on the running radio, and back to
-      // the configured one. 0..14 dBm on the RFO pin.
+      // the configured one. 2..10 dBm (433 MHz allows 10 mW ERP).
       void override_tx_power(int dbm);
       void restore_tx_power() { this->override_tx_power(this->tx_power_dbm_); }
       void dump_config() override;
@@ -500,7 +502,9 @@ namespace esphome
       // Headers counted by the look BEFORE the last one: a header seen once may belong to a frame still
       // on the air (25-40 ms at SF7/BW500); one that is older than a look and has no packet is orphaned.
       uint32_t cnt_hdr_prev_{0};
-      int tx_power_dbm_{8};
+      int tx_power_dbm_{10};
+      bool pa_boost_{true};
+      int  pa_pin_() const;   // the driver's pin number for pa_boost_
       int64_t  last_rx_done_us_{0};
       int64_t  last_rx_t0_us_{0};
       uint32_t last_rx_uncertainty_us_{0};

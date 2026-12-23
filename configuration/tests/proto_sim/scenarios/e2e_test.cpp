@@ -809,6 +809,7 @@ TEST_F(E2E, ACadProbeRunProbesEverySecondMarkAndItsReportBecomesATable) {
     const std::string &table = rol.cad_probe_table();
     EXPECT_NE(table.find("hub 0 dBm | payload early n 1 | CAD 1 (100%) | RSSI 1 (100%) | both 1"), std::string::npos) << table;
     EXPECT_NE(table.find("silence       n 1 | CAD 0 (0%)"), std::string::npos) << table;
+    EXPECT_NE(table.find("hub 0 dBm | received: detected "), std::string::npos) << table;
     EXPECT_FALSE(rol.mode_test_summary().valid) << "a probe run is not a link measurement";
 
     // An ordinary test afterwards is an ordinary test.

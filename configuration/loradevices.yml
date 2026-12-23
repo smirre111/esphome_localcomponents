@@ -121,9 +121,10 @@ web_server:
 lora_tracker:
   id: my_lora_tracker
   fleet_key: !secret lora_fleet_key
-  # Hub transmit power in dBm on the RFO pin (0..14, default 8). 14 gave no fewer missed acks from node 17
-  # than 8 (2026-12-22, 40-STOP dry-run), so it stays at 8. Mind the 433 MHz ISM limits before raising it.
-  tx_power: 8
+  # Hub transmit power in dBm (2..10). The TTGO LoRa32 feeds its antenna from PA_BOOST only; on RFO
+  # the hub reached the nodes by leakage (CAD probe test 2026-12-23). 10 dBm: the 433 MHz limit is 10 mW ERP.
+  pa_pin: PA_BOOST
+  tx_power: 10
 
 
 lora_client:
@@ -301,24 +302,24 @@ cover:
 
 
 
-# CAD probe test (node docs/cad-probe-test-plan.md): three 5 min blocks at 14, 8 and 0 dBm.
+# CAD probe test (node docs/cad-probe-test-plan.md): three 5 min blocks at 10, 6 and 2 dBm.
 # The node must be in Mode B. Tables are logged as CADPROBE lines. Run one node at a time.
 script:
   - id: cad_probe_run_1
     then:
-      - lambda: 'id(rol_1)->start_cad_probe(300, 14);'
+      - lambda: 'id(rol_1)->start_cad_probe(300, 10);'
       - delay: 330s
-      - lambda: 'id(rol_1)->start_cad_probe(300, 8);'
+      - lambda: 'id(rol_1)->start_cad_probe(300, 6);'
       - delay: 330s
-      - lambda: 'id(rol_1)->start_cad_probe(300, 0);'
+      - lambda: 'id(rol_1)->start_cad_probe(300, 2);'
       - delay: 330s
   - id: cad_probe_run_2
     then:
-      - lambda: 'id(rol_2)->start_cad_probe(300, 14);'
+      - lambda: 'id(rol_2)->start_cad_probe(300, 10);'
       - delay: 330s
-      - lambda: 'id(rol_2)->start_cad_probe(300, 8);'
+      - lambda: 'id(rol_2)->start_cad_probe(300, 6);'
       - delay: 330s
-      - lambda: 'id(rol_2)->start_cad_probe(300, 0);'
+      - lambda: 'id(rol_2)->start_cad_probe(300, 2);'
       - delay: 330s
 
 button:

@@ -151,9 +151,10 @@ void lora_rxContinuous() {
     lorahal::rec().note("lora_rxContinuous");
 }
 
+int g_stub_tx_level = -99, g_stub_tx_pin = -99;   // the last power actually programmed
 void lora_setTxPower(int level, int outputPin) {
-    (void) level;
-    (void) outputPin;
+    g_stub_tx_level = level;
+    g_stub_tx_pin   = outputPin;
     lorahal::rec().note("lora_setTxPower");
 }
 

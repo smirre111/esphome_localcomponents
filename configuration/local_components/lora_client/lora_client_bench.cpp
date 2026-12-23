@@ -472,6 +472,14 @@ namespace esphome
     {
       static const char *const kNames[] = {"preamble", "payload early", "payload mid", "silence"};
       this->cad_table_.clear();
+      // What the node received in the other rounds: tells a silent link from a mistimed probe.
+      char head[160];
+      std::snprintf(head, sizeof(head), "hub %d dBm | received: detected %u crcValid %u addressed %u, marks seq %u..%u",
+                    this->cad_dbm_, (unsigned) rep->detected, (unsigned) rep->crcvalid, (unsigned) rep->addressed,
+                    (unsigned) rep->seqfirst, (unsigned) rep->seqlast);
+      ESP_LOGW(TAG, "[%s] CADPROBE %s", this->host_.stream_name(), head);
+      this->cad_table_ += head;
+      this->cad_table_ += '\n';
       for (size_t i = 0; i < rep->n_cadprobes; ++i)
       {
         const ::CadProbeClass *c = rep->cadprobes[i];

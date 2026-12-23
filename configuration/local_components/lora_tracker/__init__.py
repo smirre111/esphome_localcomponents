@@ -40,6 +40,7 @@ CONF_LORA_TRACKER_ID = "lora_tracker_id"
 # this keeps working unchanged.
 CONF_FLEET_KEY = "fleet_key"
 CONF_TX_POWER = "tx_power"
+CONF_PA_PIN = "pa_pin"
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,7 +55,8 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_FLEET_KEY, default="LoRaHome"): cv.string_strict,
             # Hub transmit power in dBm on the RFO pin (0..14). The downlink is the weak direction
             # (nodes transmit at 17 dBm); mind the 433 MHz ISM limits before raising it.
-            cv.Optional(CONF_TX_POWER, default=8): cv.int_range(min=0, max=14),
+            cv.Optional(CONF_TX_POWER, default=10): cv.int_range(min=2, max=10),
+            cv.Optional(CONF_PA_PIN, default="PA_BOOST"): cv.one_of("PA_BOOST", "RFO", upper=True),
         }
     )
 )
@@ -76,6 +78,7 @@ async def to_code(config):
     # secret — only a named, obviously-a-placeholder dev fallback.
     cg.add_define("LORA_FLEET_KEY", config[CONF_FLEET_KEY])
     cg.add(var.set_tx_power(config[CONF_TX_POWER]))
+    cg.add(var.set_pa_boost(config[CONF_PA_PIN] == "PA_BOOST"))
 
 
 async def register_client(var: cg.SafeExpType, config: ConfigType) -> cg.SafeExpType:

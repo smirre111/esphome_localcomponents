@@ -2184,3 +2184,22 @@ TEST(RealTrackerListen, ALatePlacedBurstKeepsItsSpacingFromWhenCopyZeroLeaves) {
     // 46.875 ms here. Copies fired back to back (every instant overdue) show 0.
     EXPECT_GE(min_gap, 40'000) << "the copies keep the 88 ms stride, re-based from copy 0";
 }
+
+// The TTGO LoRa32 feeds its antenna from PA_BOOST only; 433 MHz allows 10 mW ERP.
+extern int g_stub_tx_level, g_stub_tx_pin;
+TEST(RealTrackerPower, DefaultsToPaBoostAtTenDbmAndNeverAboveIt) {
+    LORATracker t;
+    t.setup();
+    EXPECT_EQ(g_stub_tx_pin, 1) << "PA_OUTPUT_PA_BOOST_PIN";
+    EXPECT_EQ(g_stub_tx_level, 10);
+    t.override_tx_power(14);
+    EXPECT_EQ(g_stub_tx_level, 10) << "capped at the band's limit";
+    t.override_tx_power(0);
+    EXPECT_EQ(g_stub_tx_level, 2) << "PA_BOOST's floor";
+    EXPECT_EQ(g_stub_tx_pin, 1);
+    t.restore_tx_power();
+    EXPECT_EQ(g_stub_tx_level, 10);
+    t.set_pa_boost(false);
+    t.restore_tx_power();
+    EXPECT_EQ(g_stub_tx_pin, 0) << "RFO stays selectable for a board wired that way";
+}
