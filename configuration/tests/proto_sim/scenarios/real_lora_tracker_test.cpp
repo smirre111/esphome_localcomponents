@@ -2203,3 +2203,17 @@ TEST(RealTrackerPower, DefaultsToPaBoostAtTenDbmAndNeverAboveIt) {
     t.restore_tx_power();
     EXPECT_EQ(g_stub_tx_pin, 0) << "RFO stays selectable for a board wired that way";
 }
+
+TEST(RealTrackerPower, ABlockMayChooseThePinAndRestoreReturnsToTheConfiguredOne) {
+    LORATracker t;
+    t.set_pa_boost(false);
+    t.set_tx_power(8);
+    t.setup();
+    EXPECT_EQ(g_stub_tx_pin, 0);
+    t.override_tx_power(8, true);
+    EXPECT_EQ(g_stub_tx_pin, 1);
+    EXPECT_EQ(g_stub_tx_level, 8);
+    t.restore_tx_power();
+    EXPECT_EQ(g_stub_tx_pin, 0);
+    EXPECT_EQ(g_stub_tx_level, 8);
+}

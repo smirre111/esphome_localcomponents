@@ -152,7 +152,8 @@ namespace esphome
       void set_pa_boost(bool boost) { this->pa_boost_ = boost; }
       // Bench only (CAD probe test): a temporary TX power on the running radio, and back to
       // the configured one. 2..10 dBm (433 MHz allows 10 mW ERP).
-      void override_tx_power(int dbm);
+      void override_tx_power(int dbm) { this->override_tx_power(dbm, this->pa_boost_); }
+      void override_tx_power(int dbm, bool pa_boost);   // ... on a chosen output pin
       void restore_tx_power() { this->override_tx_power(this->tx_power_dbm_); }
       void dump_config() override;
       float get_setup_priority() const override;

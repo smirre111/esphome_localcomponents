@@ -474,8 +474,8 @@ namespace esphome
       this->cad_table_.clear();
       // What the node received in the other rounds: tells a silent link from a mistimed probe.
       char head[160];
-      std::snprintf(head, sizeof(head), "hub %d dBm | received: detected %u crcValid %u addressed %u, marks seq %u..%u",
-                    this->cad_dbm_, (unsigned) rep->detected, (unsigned) rep->crcvalid, (unsigned) rep->addressed,
+      std::snprintf(head, sizeof(head), "hub %d dBm%s | received: detected %u crcValid %u addressed %u, marks seq %u..%u",
+                    this->cad_dbm_, this->cad_pin_, (unsigned) rep->detected, (unsigned) rep->crcvalid, (unsigned) rep->addressed,
                     (unsigned) rep->seqfirst, (unsigned) rep->seqlast);
       ESP_LOGW(TAG, "[%s] CADPROBE %s", this->host_.stream_name(), head);
       this->cad_table_ += head;
@@ -488,8 +488,8 @@ namespace esphome
         const unsigned n = c->probes;
         char line[200];
         std::snprintf(line, sizeof(line),
-                      "hub %d dBm | %-13s n %u | CAD %u (%u%%) | RSSI %u (%u%%) | both %u | no result %u | rssi %d/%d/%d dBm",
-                      this->cad_dbm_, kNames[c->klass], n, (unsigned) c->caddetected,
+                      "hub %d dBm%s | %-13s n %u | CAD %u (%u%%) | RSSI %u (%u%%) | both %u | no result %u | rssi %d/%d/%d dBm",
+                      this->cad_dbm_, this->cad_pin_, kNames[c->klass], n, (unsigned) c->caddetected,
                       n ? (unsigned) (100u * c->caddetected / n) : 0u, (unsigned) c->rssibusy,
                       n ? (unsigned) (100u * c->rssibusy / n) : 0u, (unsigned) c->both, (unsigned) c->cadnoresult,
                       (int) c->rssimin, (int) c->rssimean, (int) c->rssimax);
@@ -537,15 +537,21 @@ namespace esphome
       return true;
     }
 
-    void LORAListener::start_cad_probe(uint32_t duration_s, int tx_dbm)
+    void LORAListener::start_cad_probe(uint32_t duration_s, int tx_dbm, int pa)
     {
       if (this->parent_ == nullptr)
         return;
       if (this->mode_test_.active())
         this->mode_test_.stop();
-      this->parent_->override_tx_power(tx_dbm);
-      this->mode_test_.prepare_cad_probe(tx_dbm);
+      if (pa < 0)
+        this->parent_->override_tx_power(tx_dbm);
+      else
+        this->parent_->override_tx_power(tx_dbm, pa != 0);
+      this->mode_test_.prepare_cad_probe(tx_dbm, pa < 0 ? "" : (pa != 0 ? " PA_BOOST" : " RFO"));
       this->start_mode_test(duration_s, 1500, 2, 1, true, false, false, false);
+      // Not started: nothing would ever stop it, so the power goes back now.
+      if (!this->mode_test_.active())
+        this->parent_->restore_tx_power();
     }
 
     void LORAListener::stream_restore_tx_power()

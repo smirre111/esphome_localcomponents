@@ -75,8 +75,10 @@ public:
     void loop() override {}
     void checkReception() {}   // production: hands queued uplinks to the clients
     int tx_override{-1};        // CAD probe test: -1 = configured power
-    void override_tx_power(int dbm) { tx_override = dbm; }
-    void restore_tx_power() { tx_override = -1; }
+    int tx_override_boost{-1};  // -1 = configured pin, 0 = RFO, 1 = PA_BOOST
+    void override_tx_power(int dbm) { tx_override = dbm; tx_override_boost = -1; }
+    void override_tx_power(int dbm, bool boost) { tx_override = dbm; tx_override_boost = boost ? 1 : 0; }
+    void restore_tx_power() { tx_override = -1; tx_override_boost = -1; }
 
     // Mirrors the production TxPolicy: the copy count belongs to the FRAME,
     // not to the tracker. The old global setBurstCopies() meant any command

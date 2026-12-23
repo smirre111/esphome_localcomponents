@@ -306,6 +306,28 @@ cover:
 # CAD probe test (node docs/cad-probe-test-plan.md): three 5 min blocks at 10, 6 and 2 dBm.
 # The node must be in Mode B. Tables are logged as CADPROBE lines. Run one node at a time.
 script:
+  # Which hub output feeds the antenna: RFO and PA_BOOST back to back at 8 and 2 dBm, ~14 min.
+  - id: cad_pin_compare_1
+    then:
+      - lambda: 'id(rol_1)->start_cad_probe(180, 8, 0);'
+      - delay: 200s
+      - lambda: 'id(rol_1)->start_cad_probe(180, 8, 1);'
+      - delay: 200s
+      - lambda: 'id(rol_1)->start_cad_probe(180, 2, 0);'
+      - delay: 200s
+      - lambda: 'id(rol_1)->start_cad_probe(180, 2, 1);'
+      - delay: 200s
+  # Which hub output feeds the antenna: RFO and PA_BOOST back to back at 8 and 2 dBm, ~14 min.
+  - id: cad_pin_compare_2
+    then:
+      - lambda: 'id(rol_2)->start_cad_probe(180, 8, 0);'
+      - delay: 200s
+      - lambda: 'id(rol_2)->start_cad_probe(180, 8, 1);'
+      - delay: 200s
+      - lambda: 'id(rol_2)->start_cad_probe(180, 2, 0);'
+      - delay: 200s
+      - lambda: 'id(rol_2)->start_cad_probe(180, 2, 1);'
+      - delay: 200s
   - id: cad_probe_run_1
     then:
       - lambda: 'id(rol_1)->start_cad_probe(300, 10);'
@@ -331,11 +353,18 @@ button:
     on_press:
       - script.execute: cad_probe_run_1
   - platform: template
+    name: "CAD Pin Compare (node 1)"
+    id: rol_1_cad_pin_compare
+    entity_category: diagnostic
+    on_press:
+      - script.execute: cad_pin_compare_1
+  - platform: template
     name: "CAD Probe Stop (node 1)"
     id: rol_1_cad_probe_stop
     entity_category: diagnostic
     on_press:
       - script.stop: cad_probe_run_1
+      - script.stop: cad_pin_compare_1
       - lambda: 'id(rol_1)->stop_mode_test();'
   - platform: template
     name: "CAD Probe Run (node 2)"
@@ -344,11 +373,18 @@ button:
     on_press:
       - script.execute: cad_probe_run_2
   - platform: template
+    name: "CAD Pin Compare (node 2)"
+    id: rol_2_cad_pin_compare
+    entity_category: diagnostic
+    on_press:
+      - script.execute: cad_pin_compare_2
+  - platform: template
     name: "CAD Probe Stop (node 2)"
     id: rol_2_cad_probe_stop
     entity_category: diagnostic
     on_press:
       - script.stop: cad_probe_run_2
+      - script.stop: cad_pin_compare_2
       - lambda: 'id(rol_2)->stop_mode_test();'
   - platform: restart
     name: "Hub Restart"

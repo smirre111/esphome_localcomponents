@@ -201,7 +201,8 @@ namespace esphome
       bool enable_counter() const { return this->enable_counter_; }
       bool mac_echo() const { return this->mac_echo_; }
       // CAD probe test: the NEXT start() asks the node to probe, at this hub TX power.
-      void prepare_cad_probe(int tx_dbm) { this->cad_next_ = true; this->cad_dbm_ = tx_dbm; }
+      // `pin` labels the result table: "" for the configured output, else " RFO" / " PA_BOOST".
+      void prepare_cad_probe(int tx_dbm, const char *pin) { this->cad_next_ = true; this->cad_dbm_ = tx_dbm; this->cad_pin_ = pin; }
       bool cad_probe() const { return this->cad_probe_; }
       // The last probe report as a table, one line per class; empty until one arrives.
       const std::string &cad_table() const { return this->cad_table_; }
@@ -222,6 +223,7 @@ namespace esphome
       bool        cad_next_{false};
       bool        cad_probe_{false};
       int         cad_dbm_{0};
+      const char *cad_pin_{""};
       std::string cad_table_{};
       static void timer_cb_(void *arg);
 

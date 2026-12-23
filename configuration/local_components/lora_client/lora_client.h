@@ -326,7 +326,8 @@ namespace esphome
       void stop_mode_test() { this->mode_test_.stop(); }
       // CAD probe test (node docs/cad-probe-test-plan.md): a Mode B test at one TX power in which
       // the node probes every second mark. The configured power returns when the test stops.
-      void start_cad_probe(uint32_t duration_s, int tx_dbm);
+      // pa: -1 = the configured output pin, 0 = RFO, 1 = PA_BOOST (to find which feeds the antenna).
+      void start_cad_probe(uint32_t duration_s, int tx_dbm, int pa = -1);
       const std::string &cad_probe_table() const { return this->mode_test_.cad_table(); }
       bool mode_test_active() const { return this->mode_test_.active(); }
       // U-5: whether this node has missed a check-in it was predicted to make.

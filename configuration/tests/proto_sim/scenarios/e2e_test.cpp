@@ -821,6 +821,19 @@ TEST_F(E2E, ACadProbeRunProbesEverySecondMarkAndItsReportBecomesATable) {
     rol.stop_mode_test();
     settle();
     EXPECT_TRUE(rol.mode_test_summary().valid);
+
+    // A block on a chosen pin: the pin is set for it, named in its table, and given back.
+    rol.start_cad_probe(300, 8, /*pa=*/1);
+    EXPECT_EQ(tracker.tx_override, 8);
+    EXPECT_EQ(tracker.tx_override_boost, 1);
+    settle();
+    ASSERT_TRUE(disp.modeTestActive());
+    diag->noteCadProbe(1, 1, true, -70);
+    rol.stop_mode_test();
+    settle();
+    EXPECT_EQ(tracker.tx_override, -1);
+    EXPECT_NE(rol.cad_probe_table().find("hub 8 dBm PA_BOOST | payload early n 1"), std::string::npos)
+        << rol.cad_probe_table();
 }
 
 // ---------------------------------------------------------------------------

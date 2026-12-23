@@ -277,15 +277,16 @@ namespace esphome
 
     int LORATracker::pa_pin_() const { return this->pa_boost_ ? PA_OUTPUT_PA_BOOST_PIN : PA_OUTPUT_RFO_PIN; }
 
-    void LORATracker::override_tx_power(int dbm)
+    void LORATracker::override_tx_power(int dbm, bool pa_boost)
     {
       const int level = dbm < 2 ? 2 : (dbm > 10 ? 10 : dbm);
       if (this->radio_mutex_ != nullptr)
         xSemaphoreTake(this->radio_mutex_, portMAX_DELAY);
-      lora_setTxPower(level, this->pa_pin_());
+      lora_setTxPower(level, pa_boost ? PA_OUTPUT_PA_BOOST_PIN : PA_OUTPUT_RFO_PIN);
       if (this->radio_mutex_ != nullptr)
         xSemaphoreGive(this->radio_mutex_);
-      ESP_LOGW(TAG, "TX power now %d dBm (configured %d)", level, this->tx_power_dbm_);
+      ESP_LOGW(TAG, "TX power now %d dBm %s (configured %d %s)", level, pa_boost ? "PA_BOOST" : "RFO", this->tx_power_dbm_,
+               this->pa_boost_ ? "PA_BOOST" : "RFO");
     }
 
     void LORATracker::spawnRxTask_()
