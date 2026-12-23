@@ -41,6 +41,7 @@ typedef struct GridDemote GridDemote;
 typedef struct GridSyncRequest GridSyncRequest;
 typedef struct MacControl MacControl;
 typedef struct ModeTest ModeTest;
+typedef struct CadProbeClass CadProbeClass;
 typedef struct Hist Hist;
 typedef struct ModeTestReport ModeTestReport;
 
@@ -1136,10 +1137,46 @@ struct  ModeTest
    * false (the default) = production power profile; true disables it.
    */
   protobuf_c_boolean droppowerprofile;
+  /*
+   * CAD probe test (node docs/cad-probe-test-plan.md), Mode B only: in every
+   * second round the node runs CAD + RSSI probes around the mark instead of
+   * opening its window.
+   */
+  protobuf_c_boolean cadprobe;
 };
 #define MODE_TEST__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&mode_test__descriptor) \
-    , 0, 0, MODE_TEST__MODE__MODE_UNSPEC, 0, 0, 0, 0, 0, 0, 0 }
+    , 0, 0, MODE_TEST__MODE__MODE_UNSPEC, 0, 0, 0, 0, 0, 0, 0, 0 }
+
+
+/*
+ * One probe instant of a CAD probe test, summed over the run.
+ */
+struct  CadProbeClass
+{
+  ProtobufCMessage base;
+  /*
+   * cadprobe::Klass: 0 preamble, 1 payload early, 2 payload middle, 3 silence
+   */
+  uint32_t klass;
+  uint32_t probes;
+  uint32_t caddetected;
+  uint32_t rssibusy;
+  uint32_t both;
+  /*
+   * dBm, over the windows' maxima
+   */
+  int32_t rssimin;
+  int32_t rssimean;
+  int32_t rssimax;
+  /*
+   * no CAD verdict within the wait; counted in probes only
+   */
+  uint32_t cadnoresult;
+};
+#define CAD_PROBE_CLASS__INIT \
+ { PROTOBUF_C_MESSAGE_INIT (&cad_probe_class__descriptor) \
+    , 0, 0, 0, 0, 0, 0, 0, 0, 0 }
 
 
 /*
@@ -1249,10 +1286,15 @@ struct  ModeTestReport
    */
   int32_t residualppm;
   uint32_t residualsamples;
+  /*
+   * CAD probe runs only
+   */
+  size_t n_cadprobes;
+  CadProbeClass **cadprobes;
 };
 #define MODE_TEST_REPORT__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&mode_test_report__descriptor) \
-    , 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+    , 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,NULL }
 
 
 /* HubMacPdu methods */
@@ -1749,6 +1791,25 @@ ModeTest *
 void   mode_test__free_unpacked
                      (ModeTest *message,
                       ProtobufCAllocator *allocator);
+/* CadProbeClass methods */
+void   cad_probe_class__init
+                     (CadProbeClass         *message);
+size_t cad_probe_class__get_packed_size
+                     (const CadProbeClass   *message);
+size_t cad_probe_class__pack
+                     (const CadProbeClass   *message,
+                      uint8_t             *out);
+size_t cad_probe_class__pack_to_buffer
+                     (const CadProbeClass   *message,
+                      ProtobufCBuffer     *buffer);
+CadProbeClass *
+       cad_probe_class__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data);
+void   cad_probe_class__free_unpacked
+                     (CadProbeClass *message,
+                      ProtobufCAllocator *allocator);
 /* Hist methods */
 void   hist__init
                      (Hist         *message);
@@ -1867,6 +1928,9 @@ typedef void (*MacControl_Closure)
 typedef void (*ModeTest_Closure)
                  (const ModeTest *message,
                   void *closure_data);
+typedef void (*CadProbeClass_Closure)
+                 (const CadProbeClass *message,
+                  void *closure_data);
 typedef void (*Hist_Closure)
                  (const Hist *message,
                   void *closure_data);
@@ -1913,6 +1977,7 @@ extern const ProtobufCMessageDescriptor mac_control__descriptor;
 extern const ProtobufCEnumDescriptor    mac_control__kind__descriptor;
 extern const ProtobufCMessageDescriptor mode_test__descriptor;
 extern const ProtobufCEnumDescriptor    mode_test__mode__descriptor;
+extern const ProtobufCMessageDescriptor cad_probe_class__descriptor;
 extern const ProtobufCMessageDescriptor hist__descriptor;
 extern const ProtobufCMessageDescriptor mode_test_report__descriptor;
 

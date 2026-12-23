@@ -324,6 +324,10 @@ namespace esphome
                                enable_counter, enable_crypto, mac_echo);
       }
       void stop_mode_test() { this->mode_test_.stop(); }
+      // CAD probe test (node docs/cad-probe-test-plan.md): a Mode B test at one TX power in which
+      // the node probes every second mark. The configured power returns when the test stops.
+      void start_cad_probe(uint32_t duration_s, int tx_dbm);
+      const std::string &cad_probe_table() const { return this->mode_test_.cad_table(); }
       bool mode_test_active() const { return this->mode_test_.active(); }
       // U-5: whether this node has missed a check-in it was predicted to make.
       // Published as a diagnostic because that is what an operator acts on; it
@@ -857,6 +861,7 @@ namespace esphome
                               const mac2::FrameSeal &seal, int64_t *last_mark_t0_us) override;
       void stream_set_timeout(const char *name, uint32_t ms, std::function<void()> fn) override;
       void stream_cancel_timeout(const char *name) override;
+      void stream_restore_tx_power() override;
 
       // Login stagger slot: 0, 1, 2 ... in YAML declaration order.
       //

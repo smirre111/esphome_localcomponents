@@ -275,6 +275,17 @@ namespace esphome
       }
     }
 
+    void LORATracker::override_tx_power(int dbm)
+    {
+      const int level = dbm < 0 ? 0 : (dbm > 14 ? 14 : dbm);
+      if (this->radio_mutex_ != nullptr)
+        xSemaphoreTake(this->radio_mutex_, portMAX_DELAY);
+      lora_setTxPower(level, PA_OUTPUT_RFO_PIN);
+      if (this->radio_mutex_ != nullptr)
+        xSemaphoreGive(this->radio_mutex_);
+      ESP_LOGW(TAG, "TX power now %d dBm (configured %d)", level, this->tx_power_dbm_);
+    }
+
     void LORATracker::spawnRxTask_()
     {
       const BaseType_t ret = xTaskCreatePinnedToCore(rxTaskEntry_, "lora_rx", 6144, this, 5, &this->rx_task_, 1);

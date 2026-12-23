@@ -70,6 +70,8 @@ namespace esphome
       // The ESPHome scheduler (loop only).
       virtual void stream_set_timeout(const char *name, uint32_t ms, std::function<void()> fn) = 0;
       virtual void stream_cancel_timeout(const char *name) = 0;
+      // CAD probe test: put the configured TX power back.
+      virtual void stream_restore_tx_power() {}
 
     protected:
       ~StreamHost() = default;
@@ -198,6 +200,11 @@ namespace esphome
       bool keep_power_profile() const { return this->keep_power_profile_; }
       bool enable_counter() const { return this->enable_counter_; }
       bool mac_echo() const { return this->mac_echo_; }
+      // CAD probe test: the NEXT start() asks the node to probe, at this hub TX power.
+      void prepare_cad_probe(int tx_dbm) { this->cad_next_ = true; this->cad_dbm_ = tx_dbm; }
+      bool cad_probe() const { return this->cad_probe_; }
+      // The last probe report as a table, one line per class; empty until one arrives.
+      const std::string &cad_table() const { return this->cad_table_; }
       mac1::FcntReservation *fcnts() { return &this->fcnts_; }
       void tick_for_test() { timer_cb_(this); }
       std::vector<uint8_t> frame_for_test() const
@@ -211,6 +218,11 @@ namespace esphome
 
     private:
       void build_frame_(bool enable, mac1::FcntReservation *block = nullptr);
+      void on_cad_report_(const ::ModeTestReport *rep);
+      bool        cad_next_{false};
+      bool        cad_probe_{false};
+      int         cad_dbm_{0};
+      std::string cad_table_{};
       static void timer_cb_(void *arg);
 
       StreamHost &host_;

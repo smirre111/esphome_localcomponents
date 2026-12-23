@@ -148,6 +148,10 @@ namespace esphome
       void setup() override;
       // Transmit power in dBm on the RFO pin, from the YAML `tx_power` (default 8, the value the hub has always used).
       void set_tx_power(int dbm) { this->tx_power_dbm_ = dbm; }
+      // Bench only (CAD probe test): a temporary TX power on the running radio, and back to
+      // the configured one. 0..14 dBm on the RFO pin.
+      void override_tx_power(int dbm);
+      void restore_tx_power() { this->override_tx_power(this->tx_power_dbm_); }
       void dump_config() override;
       float get_setup_priority() const override;
 

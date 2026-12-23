@@ -330,6 +330,13 @@ namespace esphome
     {
       if (rep == nullptr)
         return;
+      // A probe run receives only every second mark: its funnel is not a link measurement,
+      // so it does not replace the summary the sensors and the supervisor read.
+      if (rep->n_cadprobes > 0)
+      {
+        this->on_cad_report_(rep);
+        return;
+      }
 
       macfunnel::Counters c{};
       c.detected         = rep->detected;
@@ -461,6 +468,29 @@ namespace esphome
     // START / STOP frames), or the next one of the run's reserved block (the
     // marks and ticks, built on the esp_timer task -- no Sequencer, no persist).
     // False when the block is spent, dropped, or the keys moved under the seal.
+    void ModeTestStream::on_cad_report_(const ::ModeTestReport *rep)
+    {
+      static const char *const kNames[] = {"preamble", "payload early", "payload mid", "silence"};
+      this->cad_table_.clear();
+      for (size_t i = 0; i < rep->n_cadprobes; ++i)
+      {
+        const ::CadProbeClass *c = rep->cadprobes[i];
+        if (c == nullptr || c->klass >= 4)
+          continue;
+        const unsigned n = c->probes;
+        char line[200];
+        std::snprintf(line, sizeof(line),
+                      "hub %d dBm | %-13s n %u | CAD %u (%u%%) | RSSI %u (%u%%) | both %u | no result %u | rssi %d/%d/%d dBm",
+                      this->cad_dbm_, kNames[c->klass], n, (unsigned) c->caddetected,
+                      n ? (unsigned) (100u * c->caddetected / n) : 0u, (unsigned) c->rssibusy,
+                      n ? (unsigned) (100u * c->rssibusy / n) : 0u, (unsigned) c->both, (unsigned) c->cadnoresult,
+                      (int) c->rssimin, (int) c->rssimean, (int) c->rssimax);
+        ESP_LOGW(TAG, "[%s] CADPROBE %s", this->host_.stream_name(), line);
+        this->cad_table_ += line;
+        this->cad_table_ += '\n';
+      }
+    }
+
     bool pack_stream_frame(StreamHost &host, hubframes::Down *op, mac1::FcntReservation *block,
                            DeliveryFrame *f)
     {
@@ -497,6 +527,23 @@ namespace esphome
         return false;
       *last_mark_t0_us = t0;
       return true;
+    }
+
+    void LORAListener::start_cad_probe(uint32_t duration_s, int tx_dbm)
+    {
+      if (this->parent_ == nullptr)
+        return;
+      if (this->mode_test_.active())
+        this->mode_test_.stop();
+      this->parent_->override_tx_power(tx_dbm);
+      this->mode_test_.prepare_cad_probe(tx_dbm);
+      this->start_mode_test(duration_s, 1500, 2, 1, true, false, false, false);
+    }
+
+    void LORAListener::stream_restore_tx_power()
+    {
+      if (this->parent_ != nullptr)
+        this->parent_->restore_tx_power();
     }
 
     // ---- StreamHost --------------------------------------------------------
@@ -601,6 +648,7 @@ namespace esphome
       // a frame lost to the air leaves a GAP in it rather than shifting every
       // later sample.
       mt.seq              = this->seq_++;
+      mt.cadprobe         = this->cad_probe_;
 
       op_message.cmd_case = hubframes::DL_MODETEST;
       op_message.modetest = &mt;
@@ -748,6 +796,8 @@ namespace esphome
       this->mac_echo_           = mac_echo;
       this->seq_                = 0;
       this->last_mark_t0_us_    = 0;
+      this->cad_probe_          = this->cad_next_;
+      this->cad_next_           = false;
 
       ESP_LOGI(TAG, "[%s] ModeTest START: %u s, mode %u, grid %u ms, %u copies, "
                     "counter %d crypto %d echo %d production-profile %d",
@@ -836,6 +886,12 @@ namespace esphome
         this->build_frame_(false);
         if (this->frame_len_ > 0)
           this->host_.stream_send(this->frame_, this->frame_len_, TxPolicy{}, this->seal_);
+      }
+
+      if (this->cad_probe_)
+      {
+        this->cad_probe_ = false;
+        this->host_.stream_restore_tx_power();
       }
 
       ESP_LOGI(TAG, "[%s] ModeTest STOP (%u marks sent)",

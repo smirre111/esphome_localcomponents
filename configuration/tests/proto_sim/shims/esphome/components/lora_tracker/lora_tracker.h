@@ -74,6 +74,9 @@ public:
     void dump_config() override {}
     void loop() override {}
     void checkReception() {}   // production: hands queued uplinks to the clients
+    int tx_override{-1};        // CAD probe test: -1 = configured power
+    void override_tx_power(int dbm) { tx_override = dbm; }
+    void restore_tx_power() { tx_override = -1; }
 
     // Mirrors the production TxPolicy: the copy count belongs to the FRAME,
     // not to the tracker. The old global setBurstCopies() meant any command

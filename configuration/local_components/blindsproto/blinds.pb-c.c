@@ -1177,6 +1177,51 @@ void   mode_test__free_unpacked
   assert(message->base.descriptor == &mode_test__descriptor);
   protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
 }
+void   cad_probe_class__init
+                     (CadProbeClass         *message)
+{
+  static const CadProbeClass init_value = CAD_PROBE_CLASS__INIT;
+  *message = init_value;
+}
+size_t cad_probe_class__get_packed_size
+                     (const CadProbeClass *message)
+{
+  assert(message->base.descriptor == &cad_probe_class__descriptor);
+  return protobuf_c_message_get_packed_size ((const ProtobufCMessage*)(message));
+}
+size_t cad_probe_class__pack
+                     (const CadProbeClass *message,
+                      uint8_t       *out)
+{
+  assert(message->base.descriptor == &cad_probe_class__descriptor);
+  return protobuf_c_message_pack ((const ProtobufCMessage*)message, out);
+}
+size_t cad_probe_class__pack_to_buffer
+                     (const CadProbeClass *message,
+                      ProtobufCBuffer *buffer)
+{
+  assert(message->base.descriptor == &cad_probe_class__descriptor);
+  return protobuf_c_message_pack_to_buffer ((const ProtobufCMessage*)message, buffer);
+}
+CadProbeClass *
+       cad_probe_class__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data)
+{
+  return (CadProbeClass *)
+     protobuf_c_message_unpack (&cad_probe_class__descriptor,
+                                allocator, len, data);
+}
+void   cad_probe_class__free_unpacked
+                     (CadProbeClass *message,
+                      ProtobufCAllocator *allocator)
+{
+  if(!message)
+    return;
+  assert(message->base.descriptor == &cad_probe_class__descriptor);
+  protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
+}
 void   hist__init
                      (Hist         *message)
 {
@@ -3946,7 +3991,7 @@ const ProtobufCEnumDescriptor mode_test__mode__descriptor =
   mode_test__mode__value_ranges,
   NULL,NULL,NULL,NULL   /* reserved[1234] */
 };
-static const ProtobufCFieldDescriptor mode_test__field_descriptors[10] =
+static const ProtobufCFieldDescriptor mode_test__field_descriptors[11] =
 {
   {
     "enable",
@@ -4068,8 +4113,21 @@ static const ProtobufCFieldDescriptor mode_test__field_descriptors[10] =
     0,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "cadProbe",
+    15,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_BOOL,
+    0,   /* quantifier_offset */
+    offsetof(ModeTest, cadprobe),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned mode_test__field_indices_by_name[] = {
+  10,   /* field[10] = cadProbe */
   4,   /* field[4] = copies */
   9,   /* field[9] = dropPowerProfile */
   1,   /* field[1] = durationS */
@@ -4086,7 +4144,7 @@ static const ProtobufCIntRange mode_test__number_ranges[3 + 1] =
   { 1, 0 },
   { 9, 5 },
   { 11, 6 },
-  { 0, 10 }
+  { 0, 11 }
 };
 const ProtobufCMessageDescriptor mode_test__descriptor =
 {
@@ -4096,11 +4154,153 @@ const ProtobufCMessageDescriptor mode_test__descriptor =
   "ModeTest",
   "",
   sizeof(ModeTest),
-  10,
+  11,
   mode_test__field_descriptors,
   mode_test__field_indices_by_name,
   3,  mode_test__number_ranges,
   (ProtobufCMessageInit) mode_test__init,
+  NULL,NULL,NULL    /* reserved[123] */
+};
+static const ProtobufCFieldDescriptor cad_probe_class__field_descriptors[9] =
+{
+  {
+    "klass",
+    1,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(CadProbeClass, klass),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "probes",
+    2,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(CadProbeClass, probes),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "cadDetected",
+    3,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(CadProbeClass, caddetected),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "rssiBusy",
+    4,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(CadProbeClass, rssibusy),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "both",
+    5,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(CadProbeClass, both),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "rssiMin",
+    6,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_SINT32,
+    0,   /* quantifier_offset */
+    offsetof(CadProbeClass, rssimin),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "rssiMean",
+    7,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_SINT32,
+    0,   /* quantifier_offset */
+    offsetof(CadProbeClass, rssimean),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "rssiMax",
+    8,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_SINT32,
+    0,   /* quantifier_offset */
+    offsetof(CadProbeClass, rssimax),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "cadNoResult",
+    9,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(CadProbeClass, cadnoresult),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+};
+static const unsigned cad_probe_class__field_indices_by_name[] = {
+  4,   /* field[4] = both */
+  2,   /* field[2] = cadDetected */
+  8,   /* field[8] = cadNoResult */
+  0,   /* field[0] = klass */
+  1,   /* field[1] = probes */
+  3,   /* field[3] = rssiBusy */
+  7,   /* field[7] = rssiMax */
+  6,   /* field[6] = rssiMean */
+  5,   /* field[5] = rssiMin */
+};
+static const ProtobufCIntRange cad_probe_class__number_ranges[1 + 1] =
+{
+  { 1, 0 },
+  { 0, 9 }
+};
+const ProtobufCMessageDescriptor cad_probe_class__descriptor =
+{
+  PROTOBUF_C__MESSAGE_DESCRIPTOR_MAGIC,
+  "CadProbeClass",
+  "CadProbeClass",
+  "CadProbeClass",
+  "",
+  sizeof(CadProbeClass),
+  9,
+  cad_probe_class__field_descriptors,
+  cad_probe_class__field_indices_by_name,
+  1,  cad_probe_class__number_ranges,
+  (ProtobufCMessageInit) cad_probe_class__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
 static const ProtobufCFieldDescriptor hist__field_descriptors[6] =
@@ -4206,7 +4406,7 @@ const ProtobufCMessageDescriptor hist__descriptor =
   (ProtobufCMessageInit) hist__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor mode_test_report__field_descriptors[32] =
+static const ProtobufCFieldDescriptor mode_test_report__field_descriptors[33] =
 {
   {
     "seqFirst",
@@ -4592,11 +4792,24 @@ static const ProtobufCFieldDescriptor mode_test_report__field_descriptors[32] =
     0,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "cadProbes",
+    60,
+    PROTOBUF_C_LABEL_REPEATED,
+    PROTOBUF_C_TYPE_MESSAGE,
+    offsetof(ModeTestReport, n_cadprobes),
+    offsetof(ModeTestReport, cadprobes),
+    &cad_probe_class__descriptor,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned mode_test_report__field_indices_by_name[] = {
   7,   /* field[7] = addressed */
   29,   /* field[29] = armRefusal */
   18,   /* field[18] = armResidualUs */
+  32,   /* field[32] = cadProbes */
   8,   /* field[8] = counterAccepted */
   27,   /* field[27] = counterOn */
   26,   /* field[26] = cpuFreqMhz */
@@ -4635,7 +4848,7 @@ static const ProtobufCIntRange mode_test_report__number_ranges[6 + 1] =
   { 30, 17 },
   { 40, 21 },
   { 52, 24 },
-  { 0, 32 }
+  { 0, 33 }
 };
 const ProtobufCMessageDescriptor mode_test_report__descriptor =
 {
@@ -4645,7 +4858,7 @@ const ProtobufCMessageDescriptor mode_test_report__descriptor =
   "ModeTestReport",
   "",
   sizeof(ModeTestReport),
-  32,
+  33,
   mode_test_report__field_descriptors,
   mode_test_report__field_indices_by_name,
   6,  mode_test_report__number_ranges,

@@ -783,6 +783,46 @@ TEST_F(E2E, AReflashedHubAndAProvisionedNodeConvergeOnASession) {
 }
 
 // ---------------------------------------------------------------------------
+// CAD probe test (node docs/cad-probe-test-plan.md): the hub asks for it at a TX power, the node
+// probes every second mark, and the hub prints the node's counts without touching the link summary.
+TEST_F(E2E, ACadProbeRunProbesEverySecondMarkAndItsReportBecomesATable) {
+    bringUpSession();
+    rol.enable_timed_mode(true);
+    tick(2000);
+    settle();
+    ASSERT_TRUE(disp.gridState().active);
+
+    rol.start_cad_probe(/*duration_s=*/300, /*tx_dbm=*/0);
+    EXPECT_EQ(tracker.tx_override, 0);
+    settle();
+    ASSERT_TRUE(disp.modeTestActive());
+
+    BenchDiagSink *const diag = static_cast<RadioMacPort &>(disp).benchDiag();
+    EXPECT_FALSE(diag->cadProbeThisRound()) << "the first mark is received";
+    EXPECT_TRUE(diag->cadProbeThisRound()) << "the second is probed";
+    diag->noteCadProbe(1, 1, true, -70);
+    diag->noteCadProbe(3, 0, false, -104);
+
+    rol.stop_mode_test();
+    settle();
+    EXPECT_EQ(tracker.tx_override, -1) << "the configured power is back";
+    const std::string &table = rol.cad_probe_table();
+    EXPECT_NE(table.find("hub 0 dBm | payload early n 1 | CAD 1 (100%) | RSSI 1 (100%) | both 1"), std::string::npos) << table;
+    EXPECT_NE(table.find("silence       n 1 | CAD 0 (0%)"), std::string::npos) << table;
+    EXPECT_FALSE(rol.mode_test_summary().valid) << "a probe run is not a link measurement";
+
+    // An ordinary test afterwards is an ordinary test.
+    rol.start_mode_test(300, 1500, 2, 1, true, false, false, true);
+    settle();
+    ASSERT_TRUE(disp.modeTestActive());
+    EXPECT_FALSE(diag->cadProbeThisRound());
+    EXPECT_FALSE(diag->cadProbeThisRound());
+    rol.stop_mode_test();
+    settle();
+    EXPECT_TRUE(rol.mode_test_summary().valid);
+}
+
+// ---------------------------------------------------------------------------
 TEST_F(E2E, ARefusedArmReachesTheHubAsARefusal) {
     // MEASURED 2026-09-13: three Mode B presses on the bench were refused by
     // the node for "no adopted grid" — and the hub showed nothing at all. The
