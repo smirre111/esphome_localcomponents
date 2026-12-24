@@ -9106,3 +9106,71 @@ TEST_F(RoomGroup, TheHeldCommandIsReleasedOneMotorLeadBeforeItsStartInstant) {
     EXPECT_EQ(moves(), 1u) << "20 ms after the release, and well before the start instant";
     EXPECT_LT(esp_timer_get_time(), start_local);
 }
+
+// 2026-12-24: the group ack goes ahead of every other uplink.
+TEST_F(RoomGroup, AGroupAckOvertakesAStatusCommandAlreadyQueuedAndOnlyItTakesTheSlot) {
+    joinGroup();
+    while (disp.runOneTxCommand()) {}
+    lif.drain_tx_queue();
+    disp.sendPosition();                       // a motor report, not yet built
+    feed(group_cover(101, 7));
+    EXPECT_TRUE(disp.groupAckDue());
+    ASSERT_TRUE(disp.runOneTxCommand());
+    EXPECT_EQ(lif.tx_classes(), std::vector<TxClass>{TxClass::GroupAck});
+    ASSERT_TRUE(disp.runOneTxCommand());
+    EXPECT_EQ(lif.tx_classes(), (std::vector<TxClass>{TxClass::GroupAck, TxClass::Yielding}));
+    disp.noteGroupAckDequeued();
+    EXPECT_FALSE(disp.groupAckDue());
+    lif.drain_tx_queue();
+}
+
+TEST_F(RoomGroup, AFrameThatGaveWayIsBuiltAgainBehindTheGroupAck) {
+    joinGroup();
+    while (disp.runOneTxCommand()) {}
+    lif.drain_tx_queue();
+    feed(group_cover(101, 7));
+    disp.requeueUplink(UplinkOrigin{BlindsStatusCmd::SYSCMD_POSITION, 0, 0});
+    while (disp.runOneTxCommand()) {}
+    EXPECT_EQ(lif.tx_classes(), (std::vector<TxClass>{TxClass::GroupAck, TxClass::Yielding}));
+    lif.drain_tx_queue();
+}
+
+TEST_F(RoomGroup, ARegisterNeverGivesWayAndALostAckStopsHoldingTheOthersBack) {
+    joinGroup();
+    while (disp.runOneTxCommand()) {}
+    lif.drain_tx_queue();
+    feed(group_cover(101, 7));
+    feed(pack_group_key(3, 0, /*key_id=*/0, /*key_len=*/0));   // withdrawn: no group ack gets built
+    EXPECT_TRUE(disp.groupAckDue());
+    while (disp.runOneTxCommand()) {}
+    EXPECT_FALSE(disp.groupAckDue());
+    lif.drain_tx_queue();
+
+    feed(pack_group_key(4, 101));
+    feed(group_cover(102, 8));
+    EXPECT_TRUE(disp.groupAckDue());
+    proto_sim_timer_advance_us(5'000'000);
+    EXPECT_FALSE(disp.groupAckDue()) << "a deadline, not a flag";
+    while (disp.runOneTxCommand()) {}
+    lif.drain_tx_queue();
+
+    disp.sendRegister();   // last: it abandons the session
+    while (disp.runOneTxCommand()) {}
+    EXPECT_EQ(lif.tx_classes(), std::vector<TxClass>{TxClass::Fixed});
+    lif.drain_tx_queue();
+}
+
+TEST_F(RoomGroup, TheFrameThatOpensASessionNeverGivesWay) {
+    useSession();
+    auto login = pack_login_op(/*msgid=*/1, /*nonce=*/0xC0FFEE01u);
+    disp.onReceiveNew(login.data(), static_cast<int>(login.size()));
+    lif.drain_tx_queue();
+    disp.sendPosition();
+    disp.sendPosition();
+    while (disp.runOneTxCommand()) {}
+    const auto classes = lif.tx_classes();
+    ASSERT_GE(classes.size(), 2u);
+    EXPECT_EQ(classes.front(), TxClass::Fixed) << "it alone carries the node nonce";
+    EXPECT_EQ(classes.back(), TxClass::Yielding);
+    lif.drain_tx_queue();
+}

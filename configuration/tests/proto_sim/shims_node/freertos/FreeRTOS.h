@@ -72,6 +72,14 @@ inline BaseType_t xQueueSend(QueueHandle_t q, const void* item, TickType_t /*wai
     q->items.push_back(std::move(blob));
     return pdTRUE;
 }
+inline BaseType_t xQueueSendToFront(QueueHandle_t q, const void* item, TickType_t /*wait*/) {
+    if (!q) return pdFALSE;
+    if (q->items.size() >= q->capacity) return pdFALSE;
+    std::vector<uint8_t> blob(q->item_size);
+    if (item) std::copy_n(static_cast<const uint8_t*>(item), q->item_size, blob.begin());
+    q->items.push_front(std::move(blob));
+    return pdTRUE;
+}
 inline BaseType_t xQueueReceive(QueueHandle_t q, void* out, TickType_t /*wait*/) {
     if (!q || q->items.empty()) return pdFALSE;
     auto blob = std::move(q->items.front());

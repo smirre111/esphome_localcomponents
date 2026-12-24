@@ -330,6 +330,7 @@ Queued queueOneFrame(Probe &lif, const uint8_t *bytes, int len) {
     if (buf) {
         memcpy(buf->data, bytes, (size_t) len);
         buf->length = len;
+        buf->tx_class = TxClass::Fixed;
         EXPECT_EQ(xQueueSend(lif.tx_memory_pool.data_queue, &buf, 0), pdTRUE);
     }
     return Queued{buf, free_before};
@@ -696,6 +697,12 @@ struct FakeMac : RadioMacPort {
     int64_t getReplyNotBeforeUs() const override { return this->not_before; }
     int64_t getReplyRoundUs() const override { return this->round; }
     chansense::Mode channelSenseMode() const override { return this->mode; }
+    bool ack_due{false};
+    unsigned acks_dequeued{0};
+    std::vector<UplinkOrigin> requeued;
+    bool groupAckDue() const override { return this->ack_due; }
+    void noteGroupAckDequeued() override { ++this->acks_dequeued; this->ack_due = false; }
+    void requeueUplink(const UplinkOrigin &o) override { this->requeued.push_back(o); }
     bool classAActive() const override { return false; }
     void classAPendingWindow(int64_t *, int64_t *) const override {}
 };
@@ -736,7 +743,7 @@ TEST_F(Iface, ASlottedAckThatFindsTheChannelBusyGoesOneRoundLater) {
     mac.not_before = nodeclock::nowUs() + 2'000;
     mac.round = 6'000;
     lif.setCmdDispatcher(&mac);
-    queueOneFrame(lif, kSenseFrame, 2);
+    queueOneFrame(lif, kSenseFrame, 2).buf->tx_class = TxClass::GroupAck;
     int cads = 0;
     loranode::rec().on_cad = [this, &cads]() {
         uint8_t v = cads++ == 0 ? 1 : 0;   // busy once
@@ -746,4 +753,93 @@ TEST_F(Iface, ASlottedAckThatFindsTheChannelBusyGoesOneRoundLater) {
     ASSERT_EQ(r().tx_us.size(), 1u);
     EXPECT_GE(r().tx_us[0], mac.not_before + mac.round);
     EXPECT_LT(r().tx_us[0], mac.not_before + mac.round + 5'000);
+}
+
+// ---------------------------------------------------------------------------
+// The group ack goes first (2026-12-24: a STOP's ack left 1.6 s late, behind a
+// position report already waiting in the send task, and never reached the hub)
+// ---------------------------------------------------------------------------
+namespace {
+Queued queueClassed(Probe &lif, TxClass c, uint8_t cmd = 'P', uint32_t arg = 7) {
+    const Queued q = queueOneFrame(lif, kSenseFrame, 2);
+    q.buf->tx_class = c;
+    q.buf->origin = UplinkOrigin{cmd, arg, 3};
+    return q;
+}
+}  // namespace
+
+TEST_F(Iface, AStatusFrameGivesWayToADueGroupAckAndIsAskedForAgain) {
+    FakeMac mac; mac.ack_due = true;
+    lif.setCmdDispatcher(&mac);
+    const Queued q = queueClassed(lif, TxClass::Yielding);
+    answerCadWith(lif, 0);
+
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());
+
+    EXPECT_TRUE(r().packets.empty());
+    EXPECT_EQ(r().count("lora_cad"), 0u);
+    ASSERT_EQ(mac.requeued.size(), 1u);
+    EXPECT_EQ(mac.requeued[0].cmd, 'P');
+    EXPECT_EQ(mac.requeued[0].arg, 7u);
+    EXPECT_EQ(mac.requeued[0].aux, 3u);
+    EXPECT_EQ(uxQueueMessagesWaiting(lif.tx_memory_pool.free_buffer_queue), q.free_before);
+}
+
+TEST_F(Iface, AStatusFrameAlreadyRetryingGivesWayWhenTheAckBecomesDue) {
+    FakeMac mac;
+    lif.setCmdDispatcher(&mac);
+    const Queued q = queueClassed(lif, TxClass::Yielding);
+    loranode::rec().on_cad = [this, &mac]() {
+        mac.ack_due = true;          // the command arrives while the channel is busy
+        uint8_t v = 1;
+        xQueueSend(lif.lora_cad_queue_, &v, 0);
+    };
+
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());
+
+    EXPECT_TRUE(r().packets.empty());
+    EXPECT_EQ(r().count("lora_cad"), 1u) << "no second attempt: the ack is next";
+    EXPECT_EQ(mac.requeued.size(), 1u);
+    EXPECT_EQ(uxQueueMessagesWaiting(lif.tx_memory_pool.free_buffer_queue), q.free_before);
+    EXPECT_EQ(xSemaphoreTake(lif.rx_tx_semaphore_, 0), pdTRUE) << "the radio is free for the ack";
+    xSemaphoreGive(lif.rx_tx_semaphore_);
+}
+
+TEST_F(Iface, AFrameThatCannotBeBuiltAgainDoesNotGiveWay) {
+    FakeMac mac; mac.ack_due = true;
+    lif.setCmdDispatcher(&mac);
+    queueClassed(lif, TxClass::Fixed);
+    answerCadWith(lif, 0);
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());
+    EXPECT_EQ(r().packets.size(), 1u);
+    EXPECT_TRUE(mac.requeued.empty());
+}
+
+TEST_F(Iface, TheGroupAckNeverGivesWayAndTakesItsSlot) {
+    FakeMac mac; mac.ack_due = true;
+    mac.not_before = nodeclock::nowUs() + 2'000;
+    mac.round = 6'000;
+    lif.setCmdDispatcher(&mac);
+    queueClassed(lif, TxClass::GroupAck);
+    answerCadWith(lif, 0);
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());
+    ASSERT_EQ(r().tx_us.size(), 1u);
+    EXPECT_GE(r().tx_us[0], mac.not_before);
+    EXPECT_LT(r().tx_us[0], mac.not_before + mac.round) << "its own slot, not after the window";
+    EXPECT_EQ(mac.acks_dequeued, 1u);
+}
+
+TEST_F(Iface, AStatusFrameStaysQuietUntilTheRoomsAckSlotsAreOver) {
+    for (TxClass c : {TxClass::Yielding, TxClass::Fixed}) {
+        FakeMac mac;
+        mac.not_before = nodeclock::nowUs() + 1'000;
+        mac.round = 2'000;   // short: only the bounded spin passes time on the host
+        lif.setCmdDispatcher(&mac);
+        const size_t before = r().tx_us.size();
+        queueClassed(lif, c);
+        answerCadWith(lif, 0);
+        EXPECT_TRUE(lif.transmitOneQueuedFrame());
+        ASSERT_EQ(r().tx_us.size(), before + 1);
+        EXPECT_GE(r().tx_us.back(), mac.not_before + 2 * mac.round);
+    }
 }

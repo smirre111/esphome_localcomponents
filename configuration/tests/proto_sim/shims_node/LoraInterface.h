@@ -5,6 +5,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include "Packet.h"      // CmdDispatcher.h relies on Packet via LoraInterface
+#include "RadioMacPort.h"
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -22,6 +23,8 @@ public:
         uint32_t magic{0};
         uint8_t  in_use{0};
         uint8_t  ref_count{0};
+        TxClass  tx_class{TxClass::Fixed};
+        UplinkOrigin origin{0, 0, 0};
     };
 
     struct {
@@ -63,6 +66,19 @@ public:
     uint32_t rearmRequests() const { return rearm_requests_; }
 
     // Test inspection: drain the TX queue and return the buffer bytes.
+    // The class of each queued frame, in queue order, without draining.
+    std::vector<TxClass> tx_classes() {
+        std::vector<rx_buffer_t*> held;
+        std::vector<TxClass> out;
+        rx_buffer_t* b = nullptr;
+        while (xQueueReceive(tx_memory_pool.data_queue, &b, 0) == pdTRUE) {
+            held.push_back(b);
+            out.push_back(b->tx_class);
+        }
+        for (auto* h : held) xQueueSend(tx_memory_pool.data_queue, &h, 0);
+        return out;
+    }
+
     std::vector<std::vector<uint8_t>> drain_tx_queue() {
         std::vector<std::vector<uint8_t>> out;
         rx_buffer_t* b = nullptr;
