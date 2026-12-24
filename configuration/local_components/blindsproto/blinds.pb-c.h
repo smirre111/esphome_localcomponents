@@ -118,7 +118,14 @@ typedef enum _ClientOperation {
    * driven. RAM-only on the node, so a reboot always clears it.
    */
   CLIENT_OPERATION__CMD_DEBUG_MOTOR_DRYRUN_ON = 10,
-  CLIENT_OPERATION__CMD_DEBUG_MOTOR_DRYRUN_OFF = 11
+  CLIENT_OPERATION__CMD_DEBUG_MOTOR_DRYRUN_OFF = 11,
+  /*
+   * How a node checks the channel before it sends (ChannelSense.h). RAM only: a
+   * reboot or deep sleep returns to CAD + RSSI.
+   */
+  CLIENT_OPERATION__CMD_DEBUG_SENSE_CAD_RSSI = 12,
+  CLIENT_OPERATION__CMD_DEBUG_SENSE_CAD = 13,
+  CLIENT_OPERATION__CMD_DEBUG_SENSE_RSSI = 14
     PROTOBUF_C__FORCE_ENUM_TO_BE_INT_SIZE(CLIENT_OPERATION)
 } ClientOperation;
 typedef enum _SchedAction {

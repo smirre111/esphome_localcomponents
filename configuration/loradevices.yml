@@ -476,6 +476,39 @@ button:
     id: rol_2_debug_motor_dryrun_off
     op: motor_dryrun_off
 
+  # How a node checks the channel before it sends. Back to CAD + RSSI on every node
+  # reboot or deep sleep.
+  - platform: loracover
+    lora_client_id: rol_1
+    name: "RollladenWohnzimmer1 Channel Sense CAD + RSSI"
+    id: rol_1_sense_cad_rssi
+    op: sense_cad_rssi
+  - platform: loracover
+    lora_client_id: rol_1
+    name: "RollladenWohnzimmer1 Channel Sense CAD only"
+    id: rol_1_sense_cad
+    op: sense_cad
+  - platform: loracover
+    lora_client_id: rol_1
+    name: "RollladenWohnzimmer1 Channel Sense RSSI only"
+    id: rol_1_sense_rssi
+    op: sense_rssi
+  - platform: loracover
+    lora_client_id: rol_2
+    name: "RollladenWohnzimmer2 Channel Sense CAD + RSSI"
+    id: rol_2_sense_cad_rssi
+    op: sense_cad_rssi
+  - platform: loracover
+    lora_client_id: rol_2
+    name: "RollladenWohnzimmer2 Channel Sense CAD only"
+    id: rol_2_sense_cad
+    op: sense_cad
+  - platform: loracover
+    lora_client_id: rol_2
+    name: "RollladenWohnzimmer2 Channel Sense RSSI only"
+    id: rol_2_sense_rssi
+    op: sense_rssi
+
   # --- ModeTest: on-hardware validation of a mode (test-plan.md section 10) ---
   #
   # Distinct from the drift test above, which measures ONE thing (relative clock

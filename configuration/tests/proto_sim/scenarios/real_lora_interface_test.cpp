@@ -48,6 +48,8 @@
 #include "LoraInterface.h"
 #include "lora_node_recorder.h"
 
+#include "NodeClock.h"
+#include "RadioMacPort.h"
 #include "LoraTiming.h"
 #include "TimedGrid.h"
 
@@ -666,4 +668,82 @@ TEST_F(Iface, TheSkipWarningIsThrottledButTheCountIsNot) {
         ++lines;
     EXPECT_EQ(lines, 4u)
         << "first three, then every 32nd — not forty lines of the same fact";
+}
+
+// ---------------------------------------------------------------------------
+// Sense modes and the slotted retry (fw 1.1.86)
+// ---------------------------------------------------------------------------
+namespace {
+struct FakeMac : RadioMacPort {
+    chansense::Mode mode{chansense::Mode::CadRssi};
+    int64_t not_before{0}, round{0};
+    RxBuffer *get_free_buffer(TickType_t) override { return nullptr; }
+    esp_err_t submit_rx_buffer(RxBuffer *) override { return ESP_OK; }
+    void noteMarkArmed(uint8_t) override {}
+    void noteMarkMissed(uint8_t) override {}
+    void noteFrameDetected(bool) override {}
+    void noteClassAWindowResult(bool, int64_t) override {}
+    void noteUplinkSent(int64_t, uint32_t) override {}
+    BenchDiagSink *benchDiag() override { return nullptr; }
+    void onArmingPass() override {}
+    bool markWindowOpen() const override { return false; }
+    bool timedRxActive() const override { return false; }
+    bool timedRxEnabled() const override { return false; }
+    gridstate::State gridSnapshot() const override { return gridstate::State{}; }
+    int64_t nextArmDelayUs(int64_t, int64_t, gridstate::WindowKind &, int64_t, int64_t *) const override { return 0; }
+    int64_t uplinkCadStartUs(int64_t, int64_t) override { return 0; }
+    int64_t getBurstEndUs() const override { return 0; }
+    int64_t getReplyNotBeforeUs() const override { return this->not_before; }
+    int64_t getReplyRoundUs() const override { return this->round; }
+    chansense::Mode channelSenseMode() const override { return this->mode; }
+    bool classAActive() const override { return false; }
+    void classAPendingWindow(int64_t *, int64_t *) const override {}
+};
+const uint8_t kSenseFrame[] = {0x11, 0x22};
+}  // namespace
+
+TEST_F(Iface, TheCadOnlyModeNeverReadsTheRssi) {
+    FakeMac mac; mac.mode = chansense::Mode::Cad;
+    lif.setCmdDispatcher(&mac);
+    queueOneFrame(lif, kSenseFrame, 2);
+    answerCadWith(lif, 0);
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());
+    EXPECT_EQ(r().packets.size(), 1u);
+    EXPECT_EQ(r().count("lora_cad"), 1u);
+    EXPECT_EQ(r().count("lora_current_rssi"), 0u);
+}
+
+TEST_F(Iface, TheRssiOnlyModeRunsNoCadAndHoldsABusyChannelTwiceThenSends) {
+    FakeMac mac; mac.mode = chansense::Mode::Rssi;
+    lif.setCmdDispatcher(&mac);
+    queueOneFrame(lif, kSenseFrame, 2);
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());          // quiet: sets the noise floor
+    ASSERT_EQ(r().packets.size(), 1u);
+    EXPECT_EQ(r().count("lora_cad"), 0u);
+    EXPECT_EQ(r().count("lora_current_rssi"), (size_t) chansense::kSamples);
+
+    loranode::rec().rssi_dbm = -50;                      // something on the air
+    queueOneFrame(lif, kSenseFrame, 2);
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());
+    EXPECT_EQ(r().packets.size(), 2u) << "the gate never starves a frame";
+    EXPECT_EQ(r().count("lora_cad"), 0u);
+    EXPECT_EQ(r().count("lora_current_rssi"), (size_t) chansense::kSamples * (1 + chansense::kMaxHolds + 1));
+}
+
+TEST_F(Iface, ASlottedAckThatFindsTheChannelBusyGoesOneRoundLater) {
+    FakeMac mac;
+    // Short: task delays do not advance time on the host, only the bounded spin does.
+    mac.not_before = nodeclock::nowUs() + 2'000;
+    mac.round = 6'000;
+    lif.setCmdDispatcher(&mac);
+    queueOneFrame(lif, kSenseFrame, 2);
+    int cads = 0;
+    loranode::rec().on_cad = [this, &cads]() {
+        uint8_t v = cads++ == 0 ? 1 : 0;   // busy once
+        xQueueSend(lif.lora_cad_queue_, &v, 0);
+    };
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());
+    ASSERT_EQ(r().tx_us.size(), 1u);
+    EXPECT_GE(r().tx_us[0], mac.not_before + mac.round);
+    EXPECT_LT(r().tx_us[0], mac.not_before + mac.round + 5'000);
 }

@@ -1274,7 +1274,7 @@ TEST(RealTrackerTx, TheResponseWindowCoversTheLargestRoomsAckStagger) {
     ASSERT_TRUE(t.send(frame.data(), frame.size(), answered));
     ASSERT_TRUE(t.serviceTxQueue(0));
     EXPECT_GE(t.postTxHoldMs(), listenWindowMs(kMaxMembers));
-    EXPECT_EQ(listenWindowMs(2), 40u + 2 * 50 + 40 + 20);
+    EXPECT_EQ(listenWindowMs(2), 40u + 2 * 2 * 50 + 40 + 20);
 }
 
 TEST(RealTrackerTx, TheResponseWindowIsHeldOnlyAfterAnAnsweredFrame) {

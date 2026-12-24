@@ -4923,7 +4923,7 @@ const ProtobufCEnumDescriptor cov_operation__descriptor =
   cov_operation__value_ranges,
   NULL,NULL,NULL,NULL   /* reserved[1234] */
 };
-static const ProtobufCEnumValue client_operation__enum_values_by_number[12] =
+static const ProtobufCEnumValue client_operation__enum_values_by_number[15] =
 {
   { "CMD_ENABLE_WIFI", "CLIENT_OPERATION__CMD_ENABLE_WIFI", 0 },
   { "CMD_DISABLE_WIFI", "CLIENT_OPERATION__CMD_DISABLE_WIFI", 1 },
@@ -4937,16 +4937,22 @@ static const ProtobufCEnumValue client_operation__enum_values_by_number[12] =
   { "CMD_DEBUG_TRACE_CAPTURE_ARM", "CLIENT_OPERATION__CMD_DEBUG_TRACE_CAPTURE_ARM", 9 },
   { "CMD_DEBUG_MOTOR_DRYRUN_ON", "CLIENT_OPERATION__CMD_DEBUG_MOTOR_DRYRUN_ON", 10 },
   { "CMD_DEBUG_MOTOR_DRYRUN_OFF", "CLIENT_OPERATION__CMD_DEBUG_MOTOR_DRYRUN_OFF", 11 },
+  { "CMD_DEBUG_SENSE_CAD_RSSI", "CLIENT_OPERATION__CMD_DEBUG_SENSE_CAD_RSSI", 12 },
+  { "CMD_DEBUG_SENSE_CAD", "CLIENT_OPERATION__CMD_DEBUG_SENSE_CAD", 13 },
+  { "CMD_DEBUG_SENSE_RSSI", "CLIENT_OPERATION__CMD_DEBUG_SENSE_RSSI", 14 },
 };
 static const ProtobufCIntRange client_operation__value_ranges[] = {
-{0, 0},{0, 12}
+{0, 0},{0, 15}
 };
-static const ProtobufCEnumValueIndex client_operation__enum_values_by_name[12] =
+static const ProtobufCEnumValueIndex client_operation__enum_values_by_name[15] =
 {
   { "CMD_DEBUG_IDLE_CURRENT_OFF", 8 },
   { "CMD_DEBUG_IDLE_CURRENT_ON", 7 },
   { "CMD_DEBUG_MOTOR_DRYRUN_OFF", 11 },
   { "CMD_DEBUG_MOTOR_DRYRUN_ON", 10 },
+  { "CMD_DEBUG_SENSE_CAD", 13 },
+  { "CMD_DEBUG_SENSE_CAD_RSSI", 12 },
+  { "CMD_DEBUG_SENSE_RSSI", 14 },
   { "CMD_DEBUG_TRACE_CAPTURE_ARM", 9 },
   { "CMD_DISABLE_WIFI", 1 },
   { "CMD_ENABLE_WIFI", 0 },
@@ -4963,9 +4969,9 @@ const ProtobufCEnumDescriptor client_operation__descriptor =
   "ClientOperation",
   "ClientOperation",
   "",
-  12,
+  15,
   client_operation__enum_values_by_number,
-  12,
+  15,
   client_operation__enum_values_by_name,
   1,
   client_operation__value_ranges,

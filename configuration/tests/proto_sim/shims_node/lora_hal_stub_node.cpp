@@ -89,7 +89,7 @@ uint8_t lora_getPayloadLength()   { return (uint8_t) R().rx_payload.size(); }
 // decide whether a receive is still running (LoraInterface::windowEndClosesWindow).
 void lora_idle(void)              { R().op_mode = 0x81; R().note("lora_idle"); }
 void lora_sleep(void)             { R().op_mode = 0x80; R().note("lora_sleep"); }
-int  lora_current_rssi(void)      { R().note("lora_current_rssi"); return -110; }
+int  lora_current_rssi(void)      { R().note("lora_current_rssi"); return R().rssi_dbm; }
 void lora_cad(void)               { R().op_mode = 0x87; R().note("lora_cad"); if (R().on_cad) R().on_cad(); }
 void lora_tx()                    { R().op_mode = 0x83; R().note("lora_tx"); }
 void lora_rxSingle()              { R().op_mode = 0x86; R().note("lora_rxSingle"); }

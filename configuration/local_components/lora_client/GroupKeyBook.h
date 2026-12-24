@@ -50,9 +50,14 @@ namespace esphome
       static constexpr uint32_t kSlotMs        = 50;
       static constexpr uint32_t kAckAirMs      = 40;
       static constexpr uint32_t kSlackMs       = 20;
+      // TWO rounds of slots: a member that found the channel busy sends again in its own
+      // slot of the second. Capped at the tracker's response window (rooms of up to three
+      // get the whole second round).
+      static constexpr uint32_t kMaxListenMs = 400;
       constexpr uint32_t listenWindowMs(unsigned members)
       {
-        return kReplyMarginMs + members * kSlotMs + kAckAirMs + kSlackMs;
+        const uint32_t two_rounds = kReplyMarginMs + 2 * members * kSlotMs + kAckAirMs + kSlackMs;
+        return two_rounds < kMaxListenMs ? two_rounds : kMaxListenMs;
       }
 
       enum class Declare : uint8_t

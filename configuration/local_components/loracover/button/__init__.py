@@ -57,6 +57,10 @@ _DEBUG_OPS = {
     "trace_capture_arm": 9,
     "motor_dryrun_on": 10,
     "motor_dryrun_off": 11,
+    # How the node checks the channel before sending (RAM only on the node).
+    "sense_cad_rssi": 12,
+    "sense_cad": 13,
+    "sense_rssi": 14,
 }
 
 TRIGGER_OTA_SCHEMA = button.button_schema(

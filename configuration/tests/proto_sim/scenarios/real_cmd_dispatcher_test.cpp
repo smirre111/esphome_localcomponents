@@ -2857,6 +2857,29 @@ TEST_F(RealNodeFixture, MotorDryRunSysopsSwitchTheFlagAndTellTheMotor) {
     EXPECT_FALSE(mot.dry_run_toggles_[1]);
 }
 
+TEST_F(RealNodeFixture, TheChannelSenseSysopsSwitchTheModeAndQueueNothing) {
+    DlMsg op;
+    DlHdr hdr;
+    hdr.destaddress = kNodeAddr; hdr.destsubnet = kSubnet;
+    hdr.senderaddress = kHubAddr; hdr.fcnt = 5;
+    op.header = &hdr;
+    op.cmd_case = DL_SYSOP;
+    ASSERT_EQ(disp.channelSenseMode(), chansense::Mode::CadRssi) << "the default after every boot";
+    CmdDispatcher::tx_command_t drain{};
+    while (xQueueReceive(disp.sysCmdQueueNew, &drain, 0) == pdTRUE) {}
+
+    const std::pair<ClientOperation, chansense::Mode> cases[] = {
+        {CLIENT_OPERATION__CMD_DEBUG_SENSE_CAD, chansense::Mode::Cad},
+        {CLIENT_OPERATION__CMD_DEBUG_SENSE_RSSI, chansense::Mode::Rssi},
+        {CLIENT_OPERATION__CMD_DEBUG_SENSE_CAD_RSSI, chansense::Mode::CadRssi}};
+    for (const auto &c : cases) {
+        op.sysop = c.first;
+        disp.handleSysop(&op, &hdr);
+        EXPECT_EQ(disp.channelSenseMode(), c.second) << (int) c.first;
+        EXPECT_EQ(xQueueReceive(disp.sysCmdQueueNew, &drain, 0), pdFALSE);
+    }
+}
+
 TEST_F(RealNodeFixture, AMotorDryRunSysopDoesNotLeakIntoTheSystemCommandQueue) {
     // Like the mode sysops: no BlindsSysCmd equivalent, so it must not reach
     // setSystemCommand() as a 0.
@@ -8897,17 +8920,25 @@ TEST(GroupStagger, ASlotHoldsAnAckAndTheNextMembersCadAndTheLargestRoomFitsTheWi
     EXPECT_LE(groupstagger::listenWindowUs(6), 400'000) << "the hub's response window (lora_tracker.h)";
 }
 
-// HW 2026-12-16: a slotted group ack that found the channel busy backed off 1..10 slots (29-290 ms)
-// like any uplink, so it left 300-500 ms late. The retry for a slotted ack is one ack's air time and
-// a little jitter: the frame that blocked it ends within that, and the hub's window is still open.
-TEST(GroupStagger, ASlottedAckRetriesAfterOneAckAirNotAfterTheOrdinaryBackoff) {
-    const int64_t ack_air_ms = (int64_t) loratiming::uplinkTimeOnAirUs(60) / 1000;
-    for (uint32_t r : {0u, 1u, 19u, 20u, 12345u, 0xFFFFFFFFu}) {
-        const int64_t ms = groupstagger::slottedRetryMs(r);
-        EXPECT_GE(ms, ack_air_ms) << "the blocking ack must have ended";
-        EXPECT_LT(ms, 2 * ack_air_ms) << "and the retry must not eat the window";
+// fw 1.1.86: a slotted ack that found the channel busy retried 45-64 ms later, inside the NEXT
+// member's slot. It now takes its own slot one round later, and the listen window holds that round.
+TEST(GroupStagger, ABusySlottedAckTakesItsOwnSlotOneRoundLater) {
+    const int64_t round = groupstagger::roundUs(2);
+    EXPECT_EQ(round, 2 * groupstagger::kSlotUs);
+    EXPECT_EQ(groupstagger::nextRetryUs(1'000'000, 1'004'000, round), 1'000'000 + round);
+    EXPECT_EQ(groupstagger::nextRetryUs(1'000'000, 999'000, round), 1'000'000 + round) << "never the same slot again";
+    EXPECT_EQ(groupstagger::nextRetryUs(1'000'000, 1'000'000 + round + 5'000, round), 1'000'000 + 2 * round)
+        << "a slot already past is skipped, not squeezed into a neighbour's";
+    EXPECT_EQ(groupstagger::roundUs(0), 2 * groupstagger::kSlotUs);
+}
+
+TEST(GroupStagger, TheListenWindowHoldsTheWholeSecondRound) {
+    for (uint8_t n = 2; n <= 3; ++n) {
+        const int64_t last_retry_end = groupstagger::kReplyMarginUs + (2 * n - 1) * groupstagger::kSlotUs + groupstagger::kAckAirUs;
+        EXPECT_GE(groupstagger::listenWindowUs(n), last_retry_end) << (int) n;
     }
-    EXPECT_NE(groupstagger::slottedRetryMs(0), groupstagger::slottedRetryMs(7)) << "some jitter, so two retries do not meet again";
+    EXPECT_EQ(groupstagger::listenWindowUs(2), 40'000 + 200'000 + 40'000 + 20'000);
+    EXPECT_EQ(groupstagger::listenWindowUs(6), 400'000) << "capped at the hub's response window";
 }
 
 TEST(GroupStagger, TheReplyHoldCoversAsLongAsACommandCanBeHeld) {
