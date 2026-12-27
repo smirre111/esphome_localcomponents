@@ -2,7 +2,7 @@
 
 Written 2026-11-04 at the end of the layering refactor, review-fix and rollout campaign. **Read this first in a new session.** `CLAUDE.md` (git-ignored, local only) is a short pointer to this file; if `CLAUDE.md` is missing, this file plus `docs/rollout-runbook.md` is everything needed. Dated history is archived in `docs/history-2026-10.md`; the review reports with finding ids are in `docs/reviews/`.
 
-**Latest status: section 7b (2026-12-24, group commands). Sections 2, 6 and 7 describe November.**
+**Latest status: section 7b (2026-12-27, group commands). Sections 2, 6 and 7 describe November.**
 
 ## 1. What this is
 
@@ -91,24 +91,25 @@ Hardware: restart soak on the first build (base 9a901ad, 10 restarts): node 2 me
 
 Trap seen: a `mkdir` that fails (snapshot dir already exists) breaks an `&&` chain and the compile log you then read is the OLD one. Use a never-used dir name and check a marker string (e.g. `grep -c 'Session Stale' loradevices.yml`) in the snapshot before compiling.
 
-## 7b. Group (room) commands and STOP (branch `group-wire`, status 2026-12-24)
+## 7b. Group (room) commands and STOP (branch `group-wire`, status 2026-12-27)
 
 Design and history: `docs/subnet-groupcast-concept.md`; reviews `docs/reviews/group-wire-review-*.md`. Room 2 = node 17 (node 1, weak link, no serial) and node 18 (node 2, COM6). One group frame commands the room, members acknowledge in 50 ms slots, and a member that does not confirm gets a unicast fallback with the same cmd_id.
 
 | Item | State |
 |---|---|
-| Branches | `group-wire` in both repos, a fast-forward of `main`; not merged |
+| Branches | `group-wire` in both repos, merged into `main` (fast-forward) on 2026-12-27 |
 | Running hub | built from `49a8545` (later commits change tests and docs only); `immediate_stop: true`; PA_BOOST 10 dBm (the antenna is on that pin) |
-| Running nodes | fw 1.1.87 on both, 10 dBm; channel sense CAD+RSSI (default, RAM-only setting) |
-| Built, NOT flashed | node fw 1.1.88: 1.1.87 plus `CONFIG_BLINDS_RX_WHILE_MOVING=y` |
+| Running nodes | fw 1.1.88 on both (2026-12-27: node 1 OTA, node 2 serial), 10 dBm, listen-while-moving on; channel sense CAD+RSSI (default, RAM-only setting) |
 | Host tests (2026-12-24) | proto_sim 2021/2021, node ctest 34/34 (the suites do not build with the option on; `RxMovePolicy.h` has its own test) |
 
 **Verified on hardware (motors off, dry run), fw 1.1.87:** 80 group commands, no fallbacks, node 2's acks 80/80 in their slot (1.1.86: 77/80, one command missed per node in 80). The fix: a queued status frame gives way to the group ack and is built again, because the hub drops a lower FCNT. One series only; earlier series were also clean by chance.
 
 **Listen-while-moving was missing from 1.1.87.** The 1.1.78 image that carried it was built in a separate build directory, and the option was never set in the tracked `sdkconfig`. With it on (1.1.78, 2026-12-22, motors running, node 2): STOP command-to-halt median 0.55 s, 37 of 40 within 0.61 s, the others 1.5-1.9 s; node 1 unmeasured. 1.1.88 combines it with the later send-path changes for the first time.
 
+**Motor-running room STOP, fw 1.1.88, 2026-12-27 (goal: every blind halts within 2 s, 3 s tolerated): PASSED.** One trial plus 8 cycles (alternating down/up, STOP about 6 s after the move). Node 2, hub command to motor halted: 0.46-0.73 s, typically 0.63 s (9 STOPs; hub clock against PC capture clock, about 0.1 s accuracy; node-internal queue-to-halt 0.38-0.49 s). Node 1 has no serial: the owner watched and saw it stop quickly in all cycles. 18 of 18 acks per node, no fallbacks, no node 2 reboot. Logs: `logs/20261227_175631_stop188_motor/`. Small sample, one session, node 1 judged by eye.
+
 **Open:**
-1. Flash 1.1.88 (node 1 OTA, node 2 serial; approval needed) and repeat the motor-running STOP test with someone watching the blinds. Goal: every blind halts within 2 s (3 s tolerated).
+1. The hub web server password is hard-coded in `tools/hubctl.py`, which is in the public repo since 2026-09-26: change the password and read it from `secrets.yaml`.
 2. A second dry-run series to confirm the ack priority fix.
 3. Left open by decision in review: group key rotation (I-8), planned-vs-actual burst start (P4), mixed-room burst alignment (P7), shorter fallback grace (P8), end-of-move uplink stagger (P10).
 4. TimeSync latency compensation (noted 2026-12-17); not confirmed done.
