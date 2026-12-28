@@ -224,6 +224,22 @@ namespace esphome
       void clearForTest() { pending_.clear(); }
 
     private:
+      // The steps of command(), in order. Work is what they hand on.
+      struct Work;
+      bool    open_(Work &w, Result &r);
+      void    gatherMembers_(Work &w);
+      bool    plan_(Work &w, Result &r);
+      void    planImmediate_(Work &w, int64_t now, int64_t *not_before);
+      void    planPlaced_(Work &w, int64_t not_before);
+      bool    buildFrame_(Work &w, Result &r);
+      bool    stampInstant_(Work &w, Result &r);
+      int64_t send_(Work &w, Result &r);
+      void    sendBurstCopies_(Work &w, Result &r);
+      void    sendTrain_(Work &w, Result &r);
+      int64_t repeatStop_(Work &w, const Result &r);
+      void    record_(const Work &w, Result &r, int64_t repeat_end_us);
+      void    recordMember_(const Work &w, Result &r, size_t i, PendingMember &pm);
+
       GroupHost &host_;
       uint8_t    hub_addr_;
       bool       immediate_stop_{false};
