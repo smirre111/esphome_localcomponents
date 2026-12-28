@@ -603,6 +603,14 @@ namespace esphome
       uint32_t         rep_acc_n_{0};
       int64_t          rep_acc_us_{0};
       void noteTxAccuracy_(int64_t target_us);
+      // The queued beacon's instant and round (loop() writes before queueing it),
+      // and how its transmit went (send task fills, loop() reports).
+      int64_t            beacon_fire_us_{0};
+      uint32_t           beacon_fire_round_{0};
+      int32_t            beacon_late_us_{0};
+      int32_t            beacon_radio_us_{0};
+      bool               beacon_timed_{false};
+      std::atomic<bool>  beacon_report_due_{false};
       void drainTxAccuracyReport_();
       static constexpr UBaseType_t kFirePriority = 4;   // below the RX task (5)
       uint32_t tx_stamp_misses_{0};
@@ -697,6 +705,8 @@ namespace esphome
       int txIntervalMs{roundDurationMs / txSlotsPerRound};
 
     public:
+      // Logs, once, when the last beacon really went on air. Called from loop().
+      void reportBeaconOnAir();
       const txaccuracy::Stat &txLateStat() const { return tx_acc_late_; }
       const txaccuracy::Stat &txRadioStat() const { return tx_acc_radio_; }
       // Test seam: the DIO0 edge, as the ISR would report it.

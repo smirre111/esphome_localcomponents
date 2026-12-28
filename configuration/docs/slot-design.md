@@ -269,7 +269,7 @@ exit is moved back by 2.35 ms. Mode test on node 2, no motor moves:
 - The rate was learned 145 s after a restart (+11.8 ppm from 39 frames, then +10.4 ppm from 43).
 - A later idle beacon, 0.52 ms off the mark, moved the rate to +8.5 ppm. That is one interval
   of 349 s, so 0.5 ms of error read as 1.5 ppm.
-- **Beacon tracking loop (`TrackLoop.h`, fw 1.1.94, built and host-tested, not flashed).** A
+- **Beacon tracking loop (`TrackLoop.h`, fw 1.1.94, on node 2 since 2026-12-28).** A
   Two modes. *Acquisition*, until a rate has been measured (or while the anchor comes from an
   unsettled clock), takes each beacon whole, as before. *Tracking* is a PI loop: a
   settled node moves its anchor by half a beacon's error (proportional) and its rate, which is
@@ -281,6 +281,24 @@ exit is moved back by 2.35 ms. Mode test on node 2, no motor moves:
 - **Open:** the node log of the mode test shows no beacon line, although the hub queued beacons.
   An idle capture afterwards showed one.
 - The < 1 ms requirement is not fully met: the worst sleep-on mark was 1.5 ms.
+
+**Tracking on hardware** (node 2, idle, 75 minutes, `logs/20261228_194205_beacons194`): 12 of 13
+queued beacons logged, all in tracking. Error at the mark -0.21 to +0.43 ms; rate +8.07 ppm at the
+first, +8.65 to +8.75 ppm over the last six. The first seven errors were all positive while the
+rate crept up (about 40 minutes), then they straddled zero. The hub saw node 2's uplinks in slot at
+-0.57, -0.38, -0.35, +0.04 and -0.04 ms; one 181 ms out during the warm-up. Acquisition itself was
+not seen: the first beacon fell in the mode test, which logs nothing.
+
+**With moves** (12 moves on node 2, 0.6/1.0, `logs/20261228_211332_moves194`): no command failed.
+The hub saw 24 uplinks in slot: 22 at -156 to -59 us, then +296 and +326 us after the beacon at
+21:17:40. One uplink per move was 0.23 to 0.47 s out of slot (the reply right after the command).
+Node radio start 236 to 419 us, software late 1 to 3 us. That beacon read +910 us at the node,
+although the hub had been seeing node 2 within 0.16 ms; the loop moved the anchor by half. Why it
+read so far off is not known (a late hub transmission of the unstamped beacon would do it).
+
+**Hub beacon log (built and compiled 2026-12-28, not flashed).** After each beacon the hub logs
+`beacon round N on air +X us after its mark (TX write +Y us, radio start Z us)`, or the write
+lateness alone when no TxDone timed it. To compare with the node's `us off our beacon mark`.
 
 **Still to check:** uplink placement as the hub sees it over a longer run with moves (this run
 gave only two in-slot samples, +0.13 and +0.90 ms).

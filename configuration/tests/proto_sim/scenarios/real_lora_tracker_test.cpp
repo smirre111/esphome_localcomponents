@@ -2257,6 +2257,74 @@ TEST(RealTracker, AnUnplacedCopyHasNoLatenessAndAMissingEdgeNoSample) {
     EXPECT_EQ(t.txRadioStat().n, 1u) << "no edge, or the last copy's, is no sample";
 }
 
+// Queues round 0's beacon and fires it `late_us` after its mark; TxDone follows
+// `radio_us` + the air time after the write (radio_us < 0: no edge). Returns
+// what two report passes logged.
+static std::string beaconReport(int64_t late_us, int64_t radio_us) {
+    lorahal::rec().reset();
+    proto_sim_timer_reset();
+    proto_sim_timer_set_now_us(1'000'000);
+    TxProbe t;
+    t.init();
+    t.startGrid();
+    const int64_t fire = loratiming::fireInstantUs(t.nextBeaconT0Us(esp_timer_get_time()), 0);
+    t.serviceBeacon();
+    if (radio_us >= 0)
+        lorahal::rec().on_tx = [&t, radio_us](size_t) {
+            const uint32_t len = (uint32_t) lorahal::rec().packets.back().size();
+            proto_sim_timer_advance_us((int64_t) loratiming::downlinkTimeOnAirUs(len) + radio_us);
+            t.noteDio0EdgeForTest(esp_timer_get_time());
+        };
+    const int64_t at = late_us > 0 ? fire + late_us : fire - LORATracker::kPrepareLeadUs;
+    proto_sim_timer_set_now_us(at);
+    testing::internal::CaptureStderr();
+    EXPECT_TRUE(t.serviceTxQueue(at));
+    t.reportBeaconOnAir();
+    t.reportBeaconOnAir();
+    const std::string out = testing::internal::GetCapturedStderr();
+    lorahal::rec().on_tx = nullptr;
+    return out;
+}
+
+static size_t occurrences(const std::string &s, const std::string &what) {
+    size_t n = 0;
+    for (size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + 1))
+        ++n;
+    return n;
+}
+
+TEST(RealTrackerBeacon, TheLogSaysOnceWhenTheBeaconReallyWentOnAir) {
+    const std::string out = beaconReport(0, 400);
+    EXPECT_NE(out.find("beacon round 0 on air +400 us after its mark (TX write +0 us, radio start 400 us)"),
+              std::string::npos) << out;
+    EXPECT_EQ(occurrences(out, "beacon round 0 "), 1u) << out;
+}
+
+TEST(RealTrackerBeacon, ALateBeaconIsReportedWithItsLateness) {
+    const std::string out = beaconReport(3000, 400);
+    EXPECT_NE(out.find("on air +3400 us after its mark (TX write +3000 us, radio start 400 us)"),
+              std::string::npos) << out;
+}
+
+TEST(RealTrackerBeacon, ABeaconWithoutATxDoneStillReportsItsWrite) {
+    const std::string out = beaconReport(3000, -1);
+    EXPECT_NE(out.find("beacon round 0: TX write +3000 us after its mark, no TxDone"),
+              std::string::npos) << out;
+}
+
+TEST(RealTrackerBeacon, AnotherFrameIsNotReportedAsABeacon) {
+    lorahal::rec().reset();
+    LORATracker t;
+    uint8_t frame[24] = {0};
+    txDoneAfter(t, sizeof(frame), 180);
+    testing::internal::CaptureStderr();
+    t.sendPacketAt(frame, sizeof(frame), esp_timer_get_time() + 2000);
+    t.reportBeaconOnAir();
+    const std::string out = testing::internal::GetCapturedStderr();
+    lorahal::rec().on_tx = nullptr;
+    EXPECT_EQ(out.find("beacon round"), std::string::npos) << out;
+}
+
 TEST(RealTracker, TheSendTaskOutranksTheMainLoopUntilTheTxWrite) {
     lorahal::rec().reset();
     LORATracker t;

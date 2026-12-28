@@ -221,6 +221,7 @@ namespace esphome
       this->drainTagLatencyReport_();
       this->drainTxAnomalyReport_();
       this->drainTxAccuracyReport_();
+      this->reportBeaconOnAir();
       this->drainTrace_();
       this->logStackWatermarks_();
       esphome::delay(10);
@@ -826,6 +827,9 @@ namespace esphome
         return;
       }
 
+      // Before the queueing: the send task may take the frame at once.
+      this->beacon_fire_us_    = fire;
+      this->beacon_fire_round_ = round;
       if (!this->queue_beacon_(frame.bytes, fire, round))
         return;
 
@@ -1357,12 +1361,36 @@ namespace esphome
     {
       const int64_t txdone_us = this->takeIsrStamp_(esp_timer_get_time());
       txaccuracy::Sample sample{};
-      if (!txaccuracy::measure(target_us, this->last_fire_us_, txdone_us,
-                               loratiming::downlinkTimeOnAirUs(this->tx_prepared_len_), sample))
+      const bool timed = txaccuracy::measure(target_us, this->last_fire_us_, txdone_us,
+                                             loratiming::downlinkTimeOnAirUs(this->tx_prepared_len_), sample);
+      // A beacon is the one frame that goes out on exactly this instant.
+      if (target_us > 0 && target_us == this->beacon_fire_us_)
+      {
+        this->beacon_late_us_  = (int32_t) (this->last_fire_us_ - target_us);
+        this->beacon_radio_us_ = sample.radio_us;
+        this->beacon_timed_    = timed;
+        this->beacon_report_due_.store(true, std::memory_order_release);
+      }
+      if (!timed)
         return;
       this->tx_acc_radio_.add(sample.radio_us);
       if (target_us > 0)
         this->tx_acc_late_.add(sample.late_us);
+    }
+
+    // A node takes its anchor from when a beacon arrives, and the frame carries no
+    // stamp, so a late one reads there as clock error.
+    void LORATracker::reportBeaconOnAir()
+    {
+      if (!this->beacon_report_due_.exchange(false, std::memory_order_acquire))
+        return;
+      if (this->beacon_timed_)
+        ESP_LOGI(TAG, "beacon round %u on air %+d us after its mark (TX write %+d us, radio start %d us)",
+                 (unsigned) this->beacon_fire_round_, (int) (this->beacon_late_us_ + this->beacon_radio_us_),
+                 (int) this->beacon_late_us_, (int) this->beacon_radio_us_);
+      else
+        ESP_LOGI(TAG, "beacon round %u: TX write %+d us after its mark, no TxDone to time the radio",
+                 (unsigned) this->beacon_fire_round_, (int) this->beacon_late_us_);
     }
 
     void LORATracker::drainTxAccuracyReport_()
