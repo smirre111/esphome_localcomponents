@@ -6,6 +6,7 @@
 // (synchronous fakes); no tasks are spawned. Tests drive onReceiveNew()
 // directly and inspect the resulting state + TX buffers.
 
+#include "RateFit.h"
 #include <gtest/gtest.h>
 
 #include <cstdlib>
@@ -7012,8 +7013,8 @@ TEST_F(RealNodeFixture, ANodeLearnsItsClockRateFromBeaconsAndComesBackInsideTheG
         EXPECT_NEAR(disp.clockRatePpbForTest(), 60000, 200)
             << "two beacons 233 rounds apart must reveal +60 ppm";
         EXPECT_EQ(disp.gridState().rate_ppb, disp.clockRatePpbForTest());
-        EXPECT_EQ(disp.phaseStats().n, 0u)
-            << "a rate update resets phase stats, so no pre-update sample can latch outside_guard";
+        EXPECT_EQ(disp.phaseStats().outside_guard, 0u)
+            << "no sample from before the update may latch outside_guard";
     }
     // Beacon 3 (round 699): the learned rate now predicts it.
     {
@@ -7049,8 +7050,8 @@ TEST_F(RealNodeFixture, LearningTheClockRateDoesNotThrowANodeOutOfModeB) {
                           rx_for_truth(truth, 233 * i, (uint32_t) b.size()));
     }
     ASSERT_NE(disp.clockRatePpbForTest(), 0) << "precondition: the rate was learned";
-    ASSERT_LT(disp.phaseStats().n, timedmode::kPromotionPhaseSamples)
-        << "precondition: the rate update reset the phase statistics";
+    EXPECT_GE(disp.phaseStats().n, timedmode::kPromotionPhaseSamples)
+        << "the samples are restated against the new rate, not thrown away";
 
     EXPECT_TRUE(disp.timedRxActive())
         << "a better rate is not evidence the window stopped working (reason "
@@ -9176,4 +9177,128 @@ TEST_F(RoomGroup, TheFrameThatOpensASessionNeverGivesWay) {
     EXPECT_EQ(classes.front(), TxClass::Fixed) << "it alone carries the node nonce";
     EXPECT_EQ(classes.back(), TxClass::Yielding);
     lif.drain_tx_queue();
+}
+
+// ---------------------------------------------------------------------------
+// The rate from stamped frames: a restarted node need not wait for two beacons.
+// ---------------------------------------------------------------------------
+
+namespace {
+// `count` stamped frames, 5 s of hub time apart, at a node clock `ppm` fast.
+void driftingFrames(CmdDispatcherTestPeer &disp, uint32_t first_msgid, uint32_t first_round,
+                    int count, int ppm) {
+    const gridstate::State at_start = disp.gridState();
+    for (int i = 0; i < count; ++i) {
+        const uint32_t round = first_round + (uint32_t) i * 4;   // 6 s apart
+        auto f = pack_stamped_sysop(first_msgid + (uint32_t) i, round, 463'000);
+        gridstate::State truth = at_start;
+        truth.rate_ppb = ppm * 1000;
+        const int64_t t0 = gridstate::t0ForHubInstantUs(truth, round, 463'000);
+        const int64_t rx = t0 + (int64_t) loratiming::t0ToRxDoneUs((uint32_t) f.size());
+        disp.onReceiveNew(f.data(), static_cast<int>(f.size()), rx);
+    }
+}
+}  // namespace
+
+TEST_F(RealNodeFixture, StampedFramesTeachTheRateWithinAMinuteAndKeepThePhaseSamples) {
+    useSession();
+    // Stamped, so a beacon has a reference it could learn against.
+    deliverStampedGridSync(disp, 740, /*err_us=*/0);
+    ASSERT_TRUE(disp.gridState().active);
+
+    driftingFrames(disp, 741, 20, 10, 10);           // 54 s: too short to say
+    EXPECT_EQ(disp.clockRatePpbForTest(), 0);
+    driftingFrames(disp, 751, 60, 4, 10);
+    EXPECT_NEAR(disp.clockRatePpbForTest(), 10000, 500);
+    EXPECT_EQ(disp.gridState().rate_ppb, disp.clockRatePpbForTest());
+    EXPECT_GE(disp.phaseStats().n, 14u) << "a better rate must not discard the evidence";
+    EXPECT_EQ(disp.phaseStats().outside_guard, 0u);
+
+    // The grid now predicts the next frame, two minutes on.
+    driftingFrames(disp, 760, 100, 1, 10);
+    EXPECT_LE(std::abs(disp.phaseStats().last_us), 200);
+
+    // A beacon that reads 2 ms early (as the first hardware beacon did against the
+    // stamped frames) must not be taken for drift since the GridSync.
+    const int32_t learned = disp.clockRatePpbForTest();
+    const uint32_t bslot  = disp.gridState().params.beacon_slot;
+    auto bc = build_grid_beacon(233, bslot, 800);
+    gridstate::State early = disp.gridState();
+    early.anchor_us -= 2000;
+    disp.onReceiveNew(bc.data(), static_cast<int>(bc.size()),
+                      rx_for_truth(early, 233, (uint32_t) bc.size()));
+    EXPECT_EQ(disp.clockRatePpbForTest(), learned);
+}
+
+TEST_F(RealNodeFixture, TheSampleThatSetsTheRateIsRestatedAgainstIt) {
+    useSession();
+    auto gs = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/740);
+    disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
+    const gridstate::State truth_grid = disp.gridState();
+    int i = 0;
+    for (; i < 20 && disp.clockRatePpbForTest() == 0; ++i) {
+        const uint32_t round = 20 + (uint32_t) i * 4;
+        auto f = pack_stamped_sysop(741 + (uint32_t) i, round, 463'000);
+        gridstate::State truth = truth_grid;
+        truth.rate_ppb = 10000;
+        const int64_t rx = gridstate::t0ForHubInstantUs(truth, round, 463'000)
+                         + (int64_t) loratiming::t0ToRxDoneUs((uint32_t) f.size());
+        disp.onReceiveNew(f.data(), static_cast<int>(f.size()), rx);
+    }
+    ASSERT_NE(disp.clockRatePpbForTest(), 0);
+    EXPECT_LE(std::abs(disp.phaseStats().last_us), 100)
+        << "600 us of drift belonged to the old rate";
+}
+
+TEST_F(RealNodeFixture, ANewGridSyncStartsTheRateFitAgain) {
+    useSession();
+    auto gs = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/740);
+    disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
+    driftingFrames(disp, 741, 20, 10, 10);
+    auto again = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/760);
+    disp.onReceiveNew(again.data(), static_cast<int>(again.size()));
+    driftingFrames(disp, 761, 60, 4, 10);
+    EXPECT_EQ(disp.clockRatePpbForTest(), 0)
+        << "a restarted hub has a new time axis: old points do not belong to it";
+}
+
+TEST(RateFit, ALineThroughJitterIsBelievedOnlyWhenItIsGoodEnough) {
+    ratefit::Fit fit;
+    int32_t ppb = 0;
+    int64_t off = 0;
+    const int64_t jitter[] = {100, -80, 50, -100, 90, -40, 20, -60};
+    for (int i = 0; i < 16; ++i) {
+        const int64_t x = 1'000'000'000LL + i * 6'000'000LL;
+        fit.add(x, 5'000 + (x - 1'000'000'000LL) / 100'000 /* +10 ppm */ + jitter[i % 8]);
+    }
+    ASSERT_TRUE(fit.estimate(1'090'000'000LL, ppb, off));
+    EXPECT_NEAR(ppb, 10000, 1500);
+    EXPECT_NEAR(off, 5'900, 150);
+
+    ratefit::Fit noisy;
+    for (int i = 0; i < 16; ++i)
+        noisy.add(i * 6'000'000LL, (i % 2 ? 2'000 : -2'000) + i);
+    EXPECT_FALSE(noisy.estimate(0, ppb, off)) << "2 ms of scatter cannot give 1.5 ppm in 90 s";
+
+    ratefit::Fit short_run;
+    for (int i = 0; i < 16; ++i)
+        short_run.add(i * 1'000'000LL, i * 10);
+    EXPECT_FALSE(short_run.estimate(0, ppb, off)) << "15 s is no span for a rate";
+
+    fit.add(1'000'000'000LL + ratefit::kMaxSpanUs + 1, 0);
+    EXPECT_EQ(fit.n(), 1u) << "old points are dropped: the crystal follows temperature";
+}
+
+TEST(PhaseRebase, SamplesFollowThePredictionAndAreDroppedIfTheyLeaveTheGuard) {
+    phase::Stats s;
+    phase::commit(s, phase::Sample{1500, 0}, 14080);
+    phase::commit(s, phase::Sample{2500, 0}, 14080);
+    phase::rebase(s, 2000, 14080);
+    EXPECT_EQ(s.n, 2u);
+    EXPECT_EQ(s.min_us, -500);
+    EXPECT_EQ(s.max_us, 500);
+    EXPECT_EQ(s.last_us, 500);
+    EXPECT_EQ(s.mean_us(), 0);
+    phase::rebase(s, 20000, 14080);
+    EXPECT_EQ(s.n, 0u);
 }

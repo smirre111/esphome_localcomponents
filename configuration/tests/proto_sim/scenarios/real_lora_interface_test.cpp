@@ -45,6 +45,7 @@
 // that the radio is programmed to the PHY the arithmetic assumes.
 // ---------------------------------------------------------------------------
 
+#include "WakeStamp.h"
 #include "MotorPowerLocks.h"
 #include "LoraInterface.h"
 #include "lora_node_recorder.h"
@@ -1042,4 +1043,12 @@ TEST(MotorPower, AMoveHoldsSleepOffAndTheApbClockAtFull) {
     EXPECT_EQ(locks.no_sleep->acquired, 0);
     esp_pm_lock_delete(locks.apb_max);
     esp_pm_lock_delete(locks.no_sleep);
+}
+
+TEST(WakeStamp, OnlyTheEdgeThatWokeTheNodeIsMovedBack) {
+    EXPECT_EQ(wakestamp::correct(100000, 0), 100000 - 2350);
+    EXPECT_EQ(wakestamp::correct(100000, wakestamp::kJustWokeUs), 100000 - 2350);
+    EXPECT_EQ(wakestamp::correct(100000, wakestamp::kJustWokeUs + 1), 100000) << "the node was already up";
+    EXPECT_EQ(wakestamp::correct(100000, INT64_MAX), 100000) << "it never slept";
+    EXPECT_EQ(wakestamp::correct(100000, -1), 100000);
 }

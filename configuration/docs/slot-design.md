@@ -227,6 +227,55 @@ is now aimed only if it asks more than 11.5 ms before the instant (was 8.1).
 - A2: the hub logged no `RE-ESTABLISHED` line for node 2; its commands went as single shots and
   were acknowledged.
 
+### 4.7 Learning the rate after a restart (node fw 1.1.93, on node 2 since 2026-12-28)
+
+- **Rate from stamped frames** (`RateFit.h`): a least-squares line through (hub instant declared,
+  node time measured minus it), one point per frame. Used once it has 8 points over 60 s and a
+  standard error of 1.5 ppm or less; restarted on every GridSync and after 30 minutes. It does
+  not depend on the node's own grid. Beacons then learn only against each other.
+- **Phase samples are kept** when the rate changes: they are restated against the moved grid,
+  and dropped only if that puts one outside the guard.
+
+**Found 2026-12-28: the receive timestamp is about 2.4 ms late when the frame ends while the node
+is in light sleep.** It is not the frame length (32 and 35 byte frames agree to about 0.1 ms, and
+the air-time formula is the standard one). Mode test on node 2, fw 1.1.92:
+
+| Run | Phase error p50 |
+|---|---|
+| Sleep on, 198 marks | +0.15 ms |
+| Sleep off, the first 126 marks | -2.20 ms (range -2.60 to -1.77) |
+
+- The beacon that seemed to disagree with data frames was simply received while the motor kept
+  the node awake: all five logged beacons fit (three awake and disagreeing, two idle and agreeing).
+- A rate learned across the two states is wrong: +18.9 ppm was learned right after the sleep-off
+  run, against about 10 ppm true. The stamped-frame fit above has the same weakness.
+- The late stamp shifts the node's grid, so its uplinks land about that much late at the hub.
+  It accounts for the "unexplained offset" of the comparison runs.
+- The asleep jitter is small (p99 about 0.66 ms in the sleep-on run), so subtracting a constant
+  from stamps that woke the node should work.
+
+**Wake correction (`WakeStamp.h`, fw 1.1.93).** A DIO0 stamp taken within 1 ms of a light-sleep
+exit is moved back by 2.35 ms. Mode test on node 2, no motor moves:
+
+| Run | n | Phase error p50 | p99 | Range |
+|---|---|---|---|---|
+| Sleep on | 198 | -0.11 ms | 0.77 ms | -0.57 to +1.50 ms |
+| Sleep off (900 s) | 598 | +0.00 ms | 0.47 ms | about -1.0 to +1.16 ms |
+| Sleep on again | | -0.11 ms | 0.24 ms | -0.71 to +0.30 ms |
+
+- Sleep on and off now differ by about 0.1 ms (before: 2.35 ms).
+- 21 of 22 logged stamps came at most 520 us after a wake; one came at 1845 us and was left
+  uncorrected. The 1 ms limit and the 2.35 ms constant are measured on node 2 only.
+- The rate was learned 145 s after a restart (+11.8 ppm from 39 frames, then +10.4 ppm from 43).
+- **Open:** a later idle beacon, 0.52 ms off the mark, moved the rate to +8.5 ppm. That is one
+  interval of 349 s, so 0.5 ms of error is 1.5 ppm. It probably should not replace a fitted rate.
+- **Open:** the node log of the mode test shows no beacon line, although the hub queued beacons.
+  An idle capture afterwards showed one.
+- The < 1 ms requirement is not fully met: the worst sleep-on mark was 1.5 ms.
+
+**Still to check:** uplink placement as the hub sees it over a longer run with moves (this run
+gave only two in-slot samples, +0.13 and +0.90 ms).
+
 ### 4.5 When the requirement is not met
 
 A node whose phase is not trusted stops using slots. A hub that sees an uplink outside its
