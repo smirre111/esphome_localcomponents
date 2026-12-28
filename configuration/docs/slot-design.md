@@ -267,8 +267,17 @@ exit is moved back by 2.35 ms. Mode test on node 2, no motor moves:
 - 21 of 22 logged stamps came at most 520 us after a wake; one came at 1845 us and was left
   uncorrected. The 1 ms limit and the 2.35 ms constant are measured on node 2 only.
 - The rate was learned 145 s after a restart (+11.8 ppm from 39 frames, then +10.4 ppm from 43).
-- **Open:** a later idle beacon, 0.52 ms off the mark, moved the rate to +8.5 ppm. That is one
-  interval of 349 s, so 0.5 ms of error is 1.5 ppm. It probably should not replace a fitted rate.
+- A later idle beacon, 0.52 ms off the mark, moved the rate to +8.5 ppm. That is one interval
+  of 349 s, so 0.5 ms of error read as 1.5 ppm.
+- **Beacon tracking loop (`TrackLoop.h`, fw 1.1.94, built and host-tested, not flashed).** A
+  Two modes. *Acquisition*, until a rate has been measured (or while the anchor comes from an
+  unsettled clock), takes each beacon whole, as before. *Tracking* is a PI loop: a
+  settled node moves its anchor by half a beacon's error (proportional) and its rate, which is
+  the integrator, by an eighth. The error is
+  taken whole when no rate has been measured yet, when the anchor came from an unsettled clock,
+  or when it is over 2 ms. In the host simulation a lasting 3 ppm step is within 100 us and
+  0.2 ppm after 16 beacons (about 93 minutes), and +/-0.5 ms of alternating jitter moves the
+  rate by less than 0.6 ppm. The gains are a choice, not yet checked on hardware.
 - **Open:** the node log of the mode test shows no beacon line, although the hub queued beacons.
   An idle capture afterwards showed one.
 - The < 1 ms requirement is not fully met: the worst sleep-on mark was 1.5 ms.

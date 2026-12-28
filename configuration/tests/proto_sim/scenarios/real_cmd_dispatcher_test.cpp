@@ -7,6 +7,7 @@
 // directly and inspect the resulting state + TX buffers.
 
 #include "RateFit.h"
+#include "TrackLoop.h"
 #include <gtest/gtest.h>
 
 #include <cstdlib>
@@ -9301,4 +9302,112 @@ TEST(PhaseRebase, SamplesFollowThePredictionAndAreDroppedIfTheyLeaveTheGuard) {
     EXPECT_EQ(s.mean_us(), 0);
     phase::rebase(s, 20000, 14080);
     EXPECT_EQ(s.n, 0u);
+}
+
+// ---------------------------------------------------------------------------
+// The beacon tracking loop: one beacon corrects only part of what it measured.
+// ---------------------------------------------------------------------------
+
+namespace {
+// A settled node: a grid, and two beacons on it, so a rate has been measured.
+void settleOnTwoBeacons(CmdDispatcherTestPeer &disp) {
+    auto gs = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/900);
+    disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
+    const gridstate::State truth = disp.gridState();
+    for (uint32_t i = 1; i <= 2; ++i) {
+        auto b = build_grid_beacon(233 * i, truth.params.beacon_slot, i);
+        disp.onReceiveNew(b.data(), static_cast<int>(b.size()),
+                          rx_for_truth(truth, 233 * i, (uint32_t) b.size()));
+    }
+}
+
+// A beacon `late_us` after this node's mark; returns how far that mark moved.
+int64_t beaconLate(CmdDispatcherTestPeer &disp, uint32_t round, uint32_t msgid, int64_t late_us) {
+    const int64_t before = gridstate::beaconT0ForRound(disp.gridState(), round);
+    auto b = build_grid_beacon(round, disp.gridState().params.beacon_slot, msgid);
+    const int64_t rx = before + late_us + (int64_t) loratiming::t0ToRxDoneUs((uint32_t) b.size());
+    disp.onReceiveNew(b.data(), static_cast<int>(b.size()), rx);
+    return gridstate::beaconT0ForRound(disp.gridState(), round) - before;
+}
+}  // namespace
+
+TEST_F(RealNodeFixture, AcquisitionTakesEachBeaconWholeUntilTheRateIsMeasured) {
+    useSession();
+    auto gs = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/900);
+    disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
+    gridstate::State truth = disp.gridState();
+    truth.rate_ppb = 3000;   // about 1 ms a beacon: small enough to be jitter
+    for (uint32_t i = 1; i <= 2; ++i) {
+        auto b = build_grid_beacon(233 * i, truth.params.beacon_slot, i);
+        disp.onReceiveNew(b.data(), static_cast<int>(b.size()),
+                          rx_for_truth(truth, 233 * i, (uint32_t) b.size()));
+    }
+    EXPECT_NEAR(disp.clockRatePpbForTest(), 3000, 20);
+    EXPECT_NEAR(gridstate::beaconT0ForRound(disp.gridState(), 466),
+                gridstate::beaconT0ForRound(truth, 466), 20);
+}
+
+TEST_F(RealNodeFixture, ASettledNodeTakesOnlyPartOfOneBeaconsError) {
+    useSession();
+    settleOnTwoBeacons(disp);
+    ASSERT_EQ(disp.clockRatePpbForTest(), 0);
+    EXPECT_NEAR(beaconLate(disp, 699, 3, 500), 250, 2) << "half the offset";
+    EXPECT_NEAR(disp.clockRatePpbForTest(), 1430 / 8, 3) << "an eighth of the rate";
+}
+
+TEST_F(RealNodeFixture, ASettledNodeTakesALargeErrorWhole) {
+    useSession();
+    settleOnTwoBeacons(disp);
+    EXPECT_NEAR(beaconLate(disp, 699, 3, 5000), 5000, 2);
+    EXPECT_NEAR(disp.clockRatePpbForTest(), 14306, 20);
+}
+
+TEST_F(RealNodeFixture, ARateFromStampedFramesCountsAsSettled) {
+    useSession();
+    auto gs = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/740);
+    disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
+    driftingFrames(disp, 741, 20, 14, 10);
+    ASSERT_NE(disp.clockRatePpbForTest(), 0);
+    EXPECT_NEAR(beaconLate(disp, 233, 800, 600), 300, 2);
+}
+
+TEST_F(RealNodeFixture, AnAnchorTakenOnAnUnsettledClockIsReplacedWhole) {
+    useSession();
+    settleOnTwoBeacons(disp);
+    nodeclock::setSettledForTest(false);
+    auto gs = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/950);
+    disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
+    nodeclock::setSettledForTest(true);
+    EXPECT_NEAR(beaconLate(disp, 699, 3, 1500), 1500, 2);
+}
+
+TEST(TrackLoop, AConstantRateErrorIsTakenUpOverSeveralBeacons) {
+    // 3 ppm over 349.5 s is 1049 us a beacon, below the step limit.
+    constexpr double kSpanS = 349.5;
+    double offset = 0.0, rate = 0.0;       // the estimate, us and ppm
+    double truth = 0.0, err = 0.0;
+    for (int i = 0; i < 16; ++i) {
+        truth += 3.0 * kSpanS;
+        const double predicted = offset + rate * kSpanS;
+        err = truth - predicted;
+        const int32_t residual = (int32_t) (err / kSpanS * 1000.0);
+        offset = predicted + (double) trackloop::offsetStepUs((int64_t) err, false);
+        rate  += trackloop::rateStepPpb(residual, (int64_t) err, false) / 1000.0;
+    }
+    EXPECT_LT(std::abs(err), 100.0);
+    EXPECT_NEAR(rate, 3.0, 0.2);
+}
+
+TEST(TrackLoop, JitterHardlyMovesTheRate) {
+    constexpr double kSpanS = 349.5;
+    double offset = 0.0, rate = 0.0, worst = 0.0;   // the true ones are zero
+    for (int i = 0; i < 40; ++i) {
+        const double measured  = (i % 2) ? 500.0 : -500.0;
+        const double predicted = offset + rate * kSpanS;
+        const double err       = measured - predicted;
+        offset = predicted + (double) trackloop::offsetStepUs((int64_t) err, false);
+        rate  += trackloop::rateStepPpb((int32_t) (err / kSpanS * 1000.0), (int64_t) err, false) / 1000.0;
+        worst = std::max(worst, std::abs(rate));
+    }
+    EXPECT_LT(worst, 0.6) << "one-for-one, the same beacons swing it by several ppm";
 }
