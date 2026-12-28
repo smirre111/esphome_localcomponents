@@ -1,0 +1,232 @@
+# Slot design for timed mode: proposal
+
+**Status:** proposal, 2026-12-28. Reviewed (`reviews/review-slot-design-2026-12-28.md`); the findings are
+NOT yet worked in, apart from the corrected air-time figures in section 3.1. No code written, nothing flashed.
+**Builds on:** `implementation-plan.md` sections 2 and 4 (T0 reference, the 32-slot round, `ulOffsetUs`).
+
+## 1. Summary
+
+In timed mode, **every transmission has a reserved time, in both directions**: commands,
+acks, status reports, room commands and beacons. The hub owns the schedule. One rule replaces
+the special cases for each kind of message.
+
+**This stands or falls with timing accuracy. The requirement is better than 1 ms**, for every
+transmit start and receive opening against the common grid. Hub and node must both hit their
+windows. A reservation that a node misses is worse than none, because the hub relies on it.
+
+The accuracy has to be measured before anything relies on it, so a measurement capability
+(section 5) comes first.
+
+## 2. What exists today
+
+| Piece | State |
+|---|---|
+| Round of 1.5 s with 32 slots of 46.875 ms | Exists. Hub downlinks are placed on the node's mark `T0`. |
+| Node uplink instant, `mark + 60 ms` (`ulOffsetUs`) | Exists, but the node waits at most 290 ms for it, so a frame ready at a random time reaches it about 1 time in 5. It waits while holding the radio. |
+| Hub check of the uplink instant, ±14.08 ms | Exists. A miss resets the hub's confidence in the node. |
+| Room ack stagger, 50 ms per member (`GroupStagger.h`) | Exists, separate from the grid. |
+| Beacons (slot 31, every 349.5 s) | Exists. |
+| Hub keeps quiet while a node transmits | Does not exist. |
+| Node clock from the 32.768 kHz crystal (`NodeClock`) | Exists: 30.5 µs resolution, re-anchored after each light sleep and once a second while the motor runs, with rate compensation in the grid. |
+
+Observed: the saved hub logs hold 1533 uplinks in slot and 369 out of slot (mixed firmware
+versions, so not a rate). Of those in slot, 644 were more than 5 ms off. **Today's accuracy
+is far from 1 ms, and the cause has not been established.**
+
+On 2026-12-28 two STOPs took about 2 s, probably because node 2 was sending a status report
+when the immediate copy arrived.
+
+## 3. The schedule
+
+### 3.1 One block per node
+
+Each node gets 4 consecutive slots (187.5 ms).
+
+| Slots in the block | Use | Times relative to the node's mark |
+|---|---|---|
+| 0 and 1 | Hub to node | air start −4.16 ms (12-symbol preamble), `T0` at 0 |
+| 2 and 3 | Node to hub | `T0` at 93.75 ms (`ulOffsetUs` = 2 slots) |
+
+- The longest uplink seen (136 bytes) ends at about 177.7 ms. The next block's preamble
+  starts at 183.3 ms: a 5.6 ms gap on air. **The hub also stops listening to prepare its next
+  transmission, so this layout does not work as it stands** (review finding 1).
+- Blocks 0 to 6 are nodes (slots 0 to 27). Block 7 holds the beacon (slot 31).
+- Today node 1 uses slot 0 and node 2 slot 2, so node 2 moves to slot 4.
+
+### 3.2 Rules
+
+1. A synchronised node transmits only at its own uplink instant.
+2. The hub transmits to a node only in that node's hub-to-node slots, and never during a
+   reserved uplink.
+3. **One exception:** a STOP is also sent at once, unless it would overlap a reserved uplink;
+   then it waits until that uplink ends (about 40 ms for a status report, 100 ms worst case).
+4. A busy channel means: try again one round later. No random delay.
+
+| Message | Where it goes |
+|---|---|
+| Command | The node's hub-to-node slot. |
+| Ack to a command | The uplink instant of the same round if the command is short enough (up to about 130 bytes), else of the next round. |
+| Status report, telemetry | The next uplink instant. |
+| Room command | A placed copy in each member's hub-to-node slot. |
+| Room acks | Each member's own uplink instant. This would replace the 50 ms stagger. |
+| Beacon | The beacon slot. |
+| Message longer than two slots (for example a 152-byte schedule, 95 ms) | The hub also reserves the slots it spills into. |
+
+### 3.3 Outside the schedule
+
+A node without trusted phase (login, wake-up check-in, fallback burst mode) cannot use slots.
+It keeps the channel check and random backoff. The hub cannot reserve time for it, so these
+can still collide with scheduled traffic; retries cover that.
+
+## 4. Timing accuracy
+
+### 4.1 Requirement
+
+The error of every transmit start and receive opening, against the common grid, is **below
+1 ms for 99.9 % of events**: motor idle, motor running, after hours of light sleep, and just
+before the next re-sync.
+
+Today's receive window tolerates ±14.08 ms. Keep it until the 1 ms is measured. It can then
+be narrowed, which is also the way to lower timed mode's receive power.
+
+### 4.2 Proposed budget
+
+These are targets to measure against, not known capabilities.
+
+| Contributor | Budget | What is known |
+|---|---|---|
+| Hub transmit start | 0.2 ms | No figure. |
+| Node clock between re-syncs | 0.4 ms | Raw drift +8 to +10 ppm, compensated about −1 ppm (node 2, one temperature). 1 ppm over 349.5 s is 0.35 ms; 10 ppm uncompensated is 3.5 ms. |
+| Node receive timestamp (includes wake from light sleep) | 0.2 ms | No figure for the wake delay. |
+| Node transmit start | 0.2 ms | `kUplinkCadDispatchUs` and `kUplinkTxRampUs` are 0 and marked unmeasured. |
+
+### 4.3 Means
+
+- **Crystal:** node time is tied to the 32.768 kHz crystal, not to the main oscillator.
+- **Re-sync:** the regular beacons, and every other frame received from the hub, correct phase
+  and rate. The rate estimate must reach 1 ppm; if it cannot, re-sync more often.
+- **Settling after boot:** `NodeClock::settled()` must hold before a node uses slots (a grid
+  adopted 10 to 14 s after boot was 8 ms off, measured 2026-09-14).
+- **Known error sources to remove:** the 100 Hz scheduler tick (10 ms; sleep short, then
+  busy-wait), serial logging on the timing path (about 3.5 ms per line), variable-length work
+  between the wait and the transmit start (encryption, allocation, flash).
+- **Motor running:** see 4.4. It must be solved.
+
+### 4.4 Why a motor move disturbs the node's clock
+
+The motor does not affect the 32.768 kHz crystal. It changes **which clock the software
+reads**, and how that clock is treated.
+
+| Node state | What keeps time |
+|---|---|
+| Idle | The chip light-sleeps. After every sleep, node time is reset from the crystal, so errors cannot accumulate. |
+| Motor running | Light sleep is blocked (`motorLock`, `ESP_PM_NO_LIGHT_SLEEP`). Node time follows `esp_timer`, a hardware timer fed by the APB bus clock. |
+
+**Likely cause (read from the code, not yet proven):** the lock blocks sleep but not frequency
+scaling. The CPU keeps switching between 40 and 240 MHz, which changes the APB clock between
+40 and 80 MHz. At each switch ESP-IDF rewrites the timer's divider in software, slightly
+before or after the clock itself changes, and compensates with a fixed, hand-calibrated delay
+(`rtc_clk.c`, `dfs_lact_compensate_table`). Each switch leaves a small error, and they add up.
+
+What supports it:
+
+- Drift during moves was about 2450 ppm (2.45 ms per second), far beyond any crystal.
+- With sleep off and the frequency pinned at 240 MHz, `esp_timer` was only +9 ppm off.
+
+The fix of 2026-12-04 resets node time from the crystal once a second. That limits the error
+but does not remove its source; timers still run on the disturbed clock (about 5 ms remained).
+
+**Proposed fix:** while the motor runs, also hold an `ESP_PM_APB_FREQ_MAX` lock, so the APB
+clock stays at 80 MHz and the timer is never rewritten. Extra power should be negligible next
+to a motor drawing about 0.6 A.
+
+**What ESP-IDF itself does** (checked in the 6.0 sources, 2026-12-28):
+
+- Its documentation says `esp_timer` accounts for frequency changes. On the ESP32 that is the
+  software divider rewrite above. Espressif issue 9297 reports a clock running fast under
+  frequency scaling and cured by the same APB lock. It has been open since 2022 with no reply
+  from Espressif; it has no figures and does not name `esp_timer`.
+- With an external 32 kHz crystal, IDF corrects light-sleep time using the **nominal** 32768 Hz,
+  not a measured period (`sleep_modes.c`, `sleep_low_power_clock_calibration`). That is why the
+  node has its own `NodeClock`.
+- IDF synchronises nothing to the hub. That part is entirely ours.
+
+**Built 2026-12-28, on node 2 only (fw 1.1.90), not committed** (node branch `timing-fixes`): the APB lock
+(`MotorPowerLocks.h`), and an aimed uplink that loads the radio, logs nothing and fires at the
+end of a fixed 5 ms check budget.
+
+**Measured on node 2, 2026-12-28** (six moves of about 12 s):
+
+- Clock during moves: **0 to +2 ppm**, largest one-second correction 30 us. Today's moves on
+  1.1.89 showed +2668 to +3664 ppm and 3.2 to 4.0 ms. The likely cause above is confirmed by
+  the cure.
+- Aimed uplinks seen in slot by the hub: 13 during the moves, -0.2 to +2.1 ms, 5 of them
+  within 1 ms, mostly late. A small sample; the 1 ms target is not met.
+- Uplinks 0.2 to 0.7 s out of slot remain. They are presumably the unaimed ones (290 ms wait
+  limit), which this change does not touch.
+
+**Proof before relying on it:** compare moves with and without that lock, using the
+corrections the once-a-second reset already sums up. Short errors from switching while the
+node is idle and awake (for example during reception) must be measured too.
+
+### 4.5 When the requirement is not met
+
+A node whose phase is not trusted stops using slots. A hub that sees an uplink outside its
+slot drops that node's reservation until it is in slot again.
+
+## 5. Measurement capability for timed mode
+
+**Purpose:** show where each millisecond goes, on the real system, and keep proving it later.
+
+It is **not a separate radio mode**. It is instrumentation on normal timed mode with a switch
+for reporting, so what is measured is what runs.
+
+| Point | Recorded |
+|---|---|
+| Hub transmit | planned start, actual start |
+| Node receive | planned window opening, actual opening, `T0` error of the received frame |
+| Node transmit | planned instant, actual start |
+| Hub receive | `T0` error of the uplink against the reservation |
+| Node clock | rate estimate, correction applied at each re-sync, light sleeps in between |
+| Missing | windows with no frame, uplinks not heard, slots missed |
+
+Requirements:
+
+- Production power profile, light sleep on. Measuring with sleep off measures another clock.
+- Nothing printed on the timing path. Values are stored and reported afterwards.
+- The node reports count, mean, maximum and a histogram in a normal uplink, so node 1, which
+  has no serial port, is measured too.
+- The instrument must resolve 0.1 ms. The timestamps have their own delays, so check them once
+  against an independent reference (for example a logic analyser on node 2 and the hub).
+- Prove it responds: inject a known offset (for example +2 ms) and see it in the result.
+- Count missing samples. A run with few samples is a failed run, not a good one.
+- Runs of at least 2 hours, with motor moves, sleep, and both nodes.
+
+The existing drift test, ModeTest and residual statistics should be checked for reuse, and
+replaced by this where it covers them.
+
+## 6. What this does not fix
+
+- A weak link or outside interference.
+- Anything before synchronisation.
+- Status reports can arrive up to 1.5 s later than today.
+
+## 7. Order of work
+
+1. **Measurement capability** (section 5), no behaviour change. Result: an error table per
+   contributor, and the causes of the errors above 5 ms.
+2. **Reach 1 ms.** Fix contributors one at a time and re-measure. Stop and revisit the
+   requirement or the design if a contributor cannot be brought into budget.
+3. **Node: always use the uplink instant**, without holding the radio while waiting.
+4. **Hub: scheduler with reservations**, new slot allocation, room acks on the node blocks.
+5. **Verify** with STOPs at random times during moves, single and room: every halt under 2 s.
+6. Narrow the receive window and measure the power saved.
+
+Host tests can cover the arithmetic and the reservation logic. They cannot show that the
+timing is met.
+
+## 8. Open questions
+
+- Is 4 slots per node, 7 nodes, enough for the planned installation?
+- Are periodic status reports during a move needed at all?
+- How should a node report that it keeps missing its slot, so it shows in Home Assistant?

@@ -45,6 +45,7 @@
 // that the radio is programmed to the PHY the arithmetic assumes.
 // ---------------------------------------------------------------------------
 
+#include "MotorPowerLocks.h"
 #include "LoraInterface.h"
 #include "lora_node_recorder.h"
 
@@ -694,7 +695,13 @@ struct FakeMac : RadioMacPort {
     bool timedRxEnabled() const override { return false; }
     gridstate::State gridSnapshot() const override { return gridstate::State{}; }
     int64_t nextArmDelayUs(int64_t, int64_t, gridstate::WindowKind &, int64_t, int64_t *) const override { return 0; }
-    int64_t uplinkCadStartUs(int64_t, int64_t) override { return 0; }
+    // 0: not aimed. Otherwise the check starts this long after it was asked for.
+    int64_t aim_in_us{0};
+    int64_t aimed_at{0};
+    int64_t uplinkCadStartUs(int64_t now_us, int64_t) override
+    {
+        return this->aim_in_us == 0 ? 0 : (this->aimed_at = now_us + this->aim_in_us);
+    }
     int64_t getBurstEndUs() const override { return 0; }
     int64_t getReplyNotBeforeUs() const override { return this->not_before; }
     int64_t getReplyRoundUs() const override { return this->round; }
@@ -950,4 +957,33 @@ TEST_F(Moving, TheHeldReceiveIsBounded) {
     lif.listenWhileMoving();
     EXPECT_EQ(r().count("lora_rxContinuous"), 1u)
         << "a motor flag stuck on must not hold the receiver on for good";
+}
+
+// An aimed uplink fires at the END of its check budget, not when the check
+// happens to finish: the hub measures it against one instant.
+TEST_F(Iface, AnAimedUplinkFiresAtItsInstantNotWhenTheCheckFinishes) {
+    FakeMac mac; mac.aim_in_us = 2000;
+    lif.setCmdDispatcher(&mac);
+    queueOneFrame(lif, kSenseFrame, 2);
+    answerCadWith(lif, 0);
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());
+    const int64_t done = esp_timer_get_time();
+    ASSERT_EQ(r().packets.size(), 1u);
+    ASSERT_NE(mac.aimed_at, 0);
+    EXPECT_GE(done, mac.aimed_at + (int64_t) chansense::kAimedCheckUs);
+}
+
+// A move holds both: without the APB lock the CPU keeps scaling and esp_timer,
+// clocked from APB, drifts.
+TEST(MotorPower, AMoveHoldsSleepOffAndTheApbClockAtFull) {
+    MotorPowerLocks locks;
+    ASSERT_EQ(locks.create(), ESP_OK);
+    ASSERT_EQ(locks.acquire(), ESP_OK);
+    EXPECT_EQ(locks.apb_max->acquired, 1);
+    EXPECT_EQ(locks.no_sleep->acquired, 1);
+    ASSERT_EQ(locks.release(), ESP_OK);
+    EXPECT_EQ(locks.apb_max->acquired, 0);
+    EXPECT_EQ(locks.no_sleep->acquired, 0);
+    esp_pm_lock_delete(locks.apb_max);
+    esp_pm_lock_delete(locks.no_sleep);
 }

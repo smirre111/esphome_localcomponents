@@ -98,8 +98,9 @@ Design and history: `docs/subnet-groupcast-concept.md`; reviews `docs/reviews/gr
 | Item | State |
 |---|---|
 | Branches | `group-wire` in both repos, merged into `main` (fast-forward) on 2026-12-27 |
-| Running hub | built in `C:\hsr39` on 2026-12-28 (same firmware sources as `49a8545`, new web server password); `immediate_stop: true`; PA_BOOST 10 dBm (the antenna is on that pin) |
-| Running nodes | fw 1.1.88 on both (2026-12-27: node 1 OTA, node 2 serial), 10 dBm, listen-while-moving on; channel sense CAD+RSSI (default, RAM-only setting) |
+| Running hub | built in `C:\hsr40` and flashed 2026-12-28 (branch `stop-immediate`); PA_BOOST 10 dBm (the antenna is on that pin) |
+| Running nodes | fw 1.1.89 on both (2026-12-28: node 1 OTA, node 2 serial), 10 dBm; channel sense CAD+RSSI (default, RAM-only setting) |
+| Node 2 since 2026-12-28 | fw 1.1.90 (serial), node branch `timing-fixes` (`a934981`, not pushed): APB lock during moves, fixed fire instant for aimed uplinks; see `docs/slot-design.md` 4.4. Node 1 stays on 1.1.89 |
 | Host tests (2026-12-24) | proto_sim 2021/2021, node ctest 34/34 (the suites do not build with the option on; `RxMovePolicy.h` has its own test) |
 
 **Verified on hardware (motors off, dry run), fw 1.1.87:** 80 group commands, no fallbacks, node 2's acks 80/80 in their slot (1.1.86: 77/80, one command missed per node in 80). The fix: a queued status frame gives way to the group ack and is built again, because the hub drops a lower FCNT. One series only; earlier series were also clean by chance.
@@ -108,8 +109,10 @@ Design and history: `docs/subnet-groupcast-concept.md`; reviews `docs/reviews/gr
 
 **Motor-running room STOP, fw 1.1.88, 2026-12-27 (goal: every blind halts within 2 s, 3 s tolerated): PASSED.** One trial plus 8 cycles (alternating down/up, STOP about 6 s after the move). Node 2, hub command to motor halted: 0.46-0.73 s, typically 0.63 s (9 STOPs; hub clock against PC capture clock, about 0.1 s accuracy; node-internal queue-to-halt 0.38-0.49 s). Node 1 has no serial: the owner watched and saw it stop quickly in all cycles. 18 of 18 acks per node, no fallbacks, no node 2 reboot. Logs: `logs/20261227_175631_stop188_motor/`. Small sample, one session, node 1 judged by eye.
 
+**Motor-running STOP, fw 1.1.89, 2026-12-28 (single blind and room): all blinds stopped quickly (owner, watching), no message dropped, no node 2 reboot.** One trial plus 8 cycles (4 room STOP, 4 STOP on each single cover). Node 2, hub command to motor halted: room 0.54-0.73 s and one 1.91 s; single 0.88-1.04 s and one 2.09 s (over the 2 s goal, inside the 3 s tolerance). Probable cause of the two slow ones: node 2 was sending a status report when the immediate copy arrived. Node 1 needed one resend on 3 of 4 single-blind STOPs (acks 4-6 s after the command), cause not established. Logs: `logs/20261228_102414_stop189_motor/`.
+
 **Open:**
-1. **Bug in the RUNNING node fw 1.1.88:** the receive held open while the motor runs keeps the radio lock, so a frame queued during a move is abandoned after 3 s (the status frame of all 9 moves on 2026-12-27; STOP itself was unaffected). Fixed in fw 1.1.89 on branch `stop-immediate` (built and host-tested, NOT flashed), together with: one node rule "while the motor runs the radio rests in receive" (no Kconfig option, dry runs included), and one hub rule "a STOP goes out at once, then on the slots" for a single blind and a room (no `immediate_stop` option). Still open from the reviews: a STOP queues behind a sysop in flight (PR1).
+1. Branch `stop-immediate` (node fw 1.1.89 and the matching hub) is flashed and tested but NOT pushed or merged. Still open from the reviews: a STOP queues behind a sysop in flight (PR1). Proposed next: a slot design with better than 1 ms accuracy, `docs/slot-design.md`.
 2. A second dry-run series to confirm the ack priority fix.
 3. Left open by decision in review: group key rotation (I-8), planned-vs-actual burst start (P4), mixed-room burst alignment (P7), shorter fallback grace (P8), end-of-move uplink stagger (P10).
 4. TimeSync latency compensation (noted 2026-12-17); not confirmed done.
