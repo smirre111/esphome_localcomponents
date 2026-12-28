@@ -2,7 +2,7 @@
 
 Written 2026-11-04 at the end of the layering refactor, review-fix and rollout campaign. **Read this first in a new session.** `CLAUDE.md` (git-ignored, local only) is a short pointer to this file; if `CLAUDE.md` is missing, this file plus `docs/rollout-runbook.md` is everything needed. Dated history is archived in `docs/history-2026-10.md`; the review reports with finding ids are in `docs/reviews/`.
 
-**Latest status: section 7b (2026-12-27, group commands). Sections 2, 6 and 7 describe November.**
+**Latest status: section 7b (2026-12-28, group commands). Sections 2, 6 and 7 describe November.**
 
 ## 1. What this is
 
@@ -91,14 +91,14 @@ Hardware: restart soak on the first build (base 9a901ad, 10 restarts): node 2 me
 
 Trap seen: a `mkdir` that fails (snapshot dir already exists) breaks an `&&` chain and the compile log you then read is the OLD one. Use a never-used dir name and check a marker string (e.g. `grep -c 'Session Stale' loradevices.yml`) in the snapshot before compiling.
 
-## 7b. Group (room) commands and STOP (branch `group-wire`, status 2026-12-27)
+## 7b. Group (room) commands and STOP (branch `group-wire`, status 2026-12-28)
 
 Design and history: `docs/subnet-groupcast-concept.md`; reviews `docs/reviews/group-wire-review-*.md`. Room 2 = node 17 (node 1, weak link, no serial) and node 18 (node 2, COM6). One group frame commands the room, members acknowledge in 50 ms slots, and a member that does not confirm gets a unicast fallback with the same cmd_id.
 
 | Item | State |
 |---|---|
 | Branches | `group-wire` in both repos, merged into `main` (fast-forward) on 2026-12-27 |
-| Running hub | built from `49a8545` (later commits change tests and docs only); `immediate_stop: true`; PA_BOOST 10 dBm (the antenna is on that pin) |
+| Running hub | built in `C:\hsr39` on 2026-12-28 (same firmware sources as `49a8545`, new web server password); `immediate_stop: true`; PA_BOOST 10 dBm (the antenna is on that pin) |
 | Running nodes | fw 1.1.88 on both (2026-12-27: node 1 OTA, node 2 serial), 10 dBm, listen-while-moving on; channel sense CAD+RSSI (default, RAM-only setting) |
 | Host tests (2026-12-24) | proto_sim 2021/2021, node ctest 34/34 (the suites do not build with the option on; `RxMovePolicy.h` has its own test) |
 
@@ -109,11 +109,13 @@ Design and history: `docs/subnet-groupcast-concept.md`; reviews `docs/reviews/gr
 **Motor-running room STOP, fw 1.1.88, 2026-12-27 (goal: every blind halts within 2 s, 3 s tolerated): PASSED.** One trial plus 8 cycles (alternating down/up, STOP about 6 s after the move). Node 2, hub command to motor halted: 0.46-0.73 s, typically 0.63 s (9 STOPs; hub clock against PC capture clock, about 0.1 s accuracy; node-internal queue-to-halt 0.38-0.49 s). Node 1 has no serial: the owner watched and saw it stop quickly in all cycles. 18 of 18 acks per node, no fallbacks, no node 2 reboot. Logs: `logs/20261227_175631_stop188_motor/`. Small sample, one session, node 1 judged by eye.
 
 **Open:**
-1. The hub web server password is hard-coded in `tools/hubctl.py`, which is in the public repo since 2026-09-26: change the password and read it from `secrets.yaml`.
+1. A STOP for a SINGLE blind has no immediate copy: only the room path (`GroupCoordinator`) sends one. It waits for the node's next mark (up to 1.5 s) although a moving node listens continuously. Command-to-halt not measured.
 2. A second dry-run series to confirm the ack priority fix.
 3. Left open by decision in review: group key rotation (I-8), planned-vs-actual burst start (P4), mixed-room burst alignment (P7), shorter fallback grace (P8), end-of-move uplink stagger (P10).
 4. TimeSync latency compensation (noted 2026-12-17); not confirmed done.
 5. Security: the hub repo is publicly readable and the fleet key is still the development literal, so anyone who reads it and is in radio range could command the blinds (H5 key provisioning).
+
+**Closed 2026-12-28.** (a) The web server password that `tools/hubctl.py` carried in the public repo (2026-09-26 on; still in git history) is replaced and flashed; the tool reads `secrets.yaml`. (b) Node 1's weak link (section 7 item 0) is not an active problem: the hub had been transmitting on a pin its antenna is not on (fixed 2026-12-23, about +17 dB at the nodes, estimated from node 2). Node 1 uplink -76 dBm (November: -82..-92), 80/80 and 18/18 commands confirmed. Watch: noise floor at node 1 is -91 dBm (node 2 -102), one unexplained silence on 12-23 ended by a reset, battery 37 %. Reopen if `Command Failed` appears for node 1.
 
 ## 8. Where things are
 

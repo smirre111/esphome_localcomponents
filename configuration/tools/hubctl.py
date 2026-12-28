@@ -7,13 +7,24 @@
 Entity-name URLs, not object ids: a wrong object id returns an EMPTY BODY, not an
 error, so every call here prints the HTTP status and the byte count of the reply.
 """
-import base64, json, re, socket, sys, urllib.parse, urllib.request
+import base64, json, pathlib, re, socket, sys, urllib.parse, urllib.request
 
 HUB = "http://192.168.178.91"
-# web_server: auth: was added as Tier-1 hardening; every request now needs
-# HTTP Basic auth or the hub returns 401 with an empty body (looks identical
-# to the "wrong object id" empty-body case this file already warns about).
-AUTH_HEADER = "Basic " + base64.b64encode(b"admin:Xu0MWohuDbZg5BKh").decode()
+# The hub's web server wants HTTP Basic auth; without it every request returns
+# 401 with an empty body (looks the same as the "wrong object id" case above).
+# The login is read from secrets.yaml (git-ignored): never write it in here,
+# this repository is public.
+SECRETS = pathlib.Path(__file__).resolve().parent.parent / "secrets.yaml"
+
+def secret(key):
+    for line in SECRETS.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"""\s*%s\s*:\s*(?:"([^"]*)"|'([^']*)'|([^\s#]+))""" % key, line)
+        if m:
+            return next(g for g in m.groups() if g is not None)
+    sys.exit(f"{key} not found in {SECRETS}")
+
+AUTH_HEADER = "Basic " + base64.b64encode(
+    f"{secret('web_server_username')}:{secret('web_server_password')}".encode()).decode()
 
 def snapshot(seconds=6):
     """The SSE stream opens with one `state` event per entity; read for a few seconds."""
