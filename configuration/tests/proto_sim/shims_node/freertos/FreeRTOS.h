@@ -166,6 +166,10 @@ inline BaseType_t xTaskCreate(void(*)(void*), const char*, uint32_t,
 inline void vTaskDelete(TaskHandle_t) {}
 // Stack high-water readout (the hub tracker's StackWatch): no real stacks here.
 inline UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t) { return 0; }
+// The running task's priority, so a test can see it raised around an instant.
+inline UBaseType_t proto_sim_task_priority = 1;
+inline UBaseType_t uxTaskPriorityGet(TaskHandle_t) { return proto_sim_task_priority; }
+inline void vTaskPrioritySet(TaskHandle_t, UBaseType_t p) { proto_sim_task_priority = p; }
 inline TaskHandle_t xTaskGetHandle(const char *) { return nullptr; }
 // ESP-IDF extension. Like xTaskCreate above it reports success without
 // spawning anything: tests drive the task bodies directly.
