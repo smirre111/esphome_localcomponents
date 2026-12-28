@@ -52,6 +52,7 @@
 #include "RadioMacPort.h"
 #include "LoraTiming.h"
 #include "TimedGrid.h"
+#include "RxMovePolicy.h"
 
 #include <lora.h>
 #include <gtest/gtest.h>
@@ -680,8 +681,9 @@ struct FakeMac : RadioMacPort {
     int64_t not_before{0}, round{0};
     RxBuffer *get_free_buffer(TickType_t) override { return nullptr; }
     esp_err_t submit_rx_buffer(RxBuffer *) override { return ESP_OK; }
-    void noteMarkArmed(uint8_t) override {}
-    void noteMarkMissed(uint8_t) override {}
+    int armed = 0, missed = 0;
+    void noteMarkArmed(uint8_t) override { armed++; }
+    void noteMarkMissed(uint8_t) override { missed++; }
     void noteFrameDetected(bool) override {}
     void noteClassAWindowResult(bool, int64_t) override {}
     void noteUplinkSent(int64_t, uint32_t) override {}
@@ -842,4 +844,110 @@ TEST_F(Iface, AStatusFrameStaysQuietUntilTheRoomsAckSlotsAreOver) {
         ASSERT_EQ(r().tx_us.size(), before + 1);
         EXPECT_GE(r().tx_us.back(), mac.not_before + 2 * mac.round);
     }
+}
+
+// ---------------------------------------------------------------------------
+// While the motor runs the radio rests in receive (RxMovePolicy.h)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// The radio lock as the target has it: given once at init, then owned by whoever
+// uses the radio. The motor moving for the length of one test.
+struct Moving : public ::testing::Test {
+    portMUX_TYPE motorMux{};
+    portMUX_TYPE buttonMux{};
+    Probe        lif{motorMux, buttonMux};
+
+    void SetUp() override {
+        loranode::rec().reset();
+        xSemaphoreGive(lif.rx_tx_semaphore_);
+        protoSimSem().modelled = lif.rx_tx_semaphore_;
+        lif.setupRXPollingTimer();
+        rxmove::noteMotorMoving(true);
+    }
+    void TearDown() override {
+        rxmove::noteMotorMoving(false);
+        protoSimSem().modelled = nullptr;
+    }
+    const loranode::Recorder &r() const { return loranode::rec(); }
+    bool radioFree() {
+        if (xSemaphoreTake(lif.rx_tx_semaphore_, 0) != pdTRUE) return false;
+        xSemaphoreGive(lif.rx_tx_semaphore_);
+        return true;
+    }
+};
+
+}  // namespace
+
+TEST_F(Moving, TheReceiverOpensWithoutWaitingForASlot) {
+    lif.listenWhileMoving();
+    EXPECT_EQ(r().count("lora_rxContinuous"), 1u);
+    EXPECT_FALSE(radioFree()) << "an open receive owns the radio";
+    lif.listenWhileMoving();
+    EXPECT_EQ(r().count("lora_rxContinuous"), 1u) << "already listening: left alone";
+}
+
+TEST_F(Moving, AnIdleMotorLeavesTheRadioAsleep) {
+    rxmove::noteMotorMoving(false);
+    lif.listenWhileMoving();
+    EXPECT_EQ(r().count("lora_rxContinuous"), 0u);
+    EXPECT_TRUE(radioFree());
+}
+
+TEST_F(Moving, AQueuedFrameGoesOutThroughAHeldReceive) {
+    // Hardware 2026-12-27: the held receive kept the radio, and the status frame of
+    // all 9 moves was abandoned after 3 s.
+    lif.listenWhileMoving();
+    proto_sim_timer_advance_us(100000);
+    const uint8_t frame[] = {0x31, 0x32};
+    queueOneFrame(lif, frame, (int) sizeof(frame));
+    answerCadWith(lif, 0);
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());
+    ASSERT_EQ(r().packets.size(), 1u);
+}
+
+TEST_F(Moving, AFrameQueuedJustAfterTheReceiverOpenedStillGoesOut) {
+    lif.listenWhileMoving();
+    const uint8_t frame[] = {0x33};
+    queueOneFrame(lif, frame, (int) sizeof(frame));
+    answerCadWith(lif, 0);
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());
+    EXPECT_EQ(r().packets.size(), 1u);
+}
+
+TEST_F(Moving, AFrameArrivingIsNotCutOffForATransmit) {
+    lif.listenWhileMoving();
+    proto_sim_timer_advance_us(100000);
+    loranode::rec().modem_status = 0x0B;   // signal detected, synchronised, receiving
+    const uint8_t frame[] = {0x34};
+    queueOneFrame(lif, frame, (int) sizeof(frame));
+    answerCadWith(lif, 0);
+    lif.transmitOneQueuedFrame();
+    EXPECT_TRUE(r().packets.empty()) << "the arriving frame keeps the radio";
+}
+
+TEST_F(Moving, ASlotDueDuringTheHeldReceiveOpensAsUsual) {
+    lif.listenWhileMoving();
+    proto_sim_timer_advance_us(100000);
+    lif.serviceRxWindow();
+    EXPECT_EQ(r().count("lora_rxContinuous"), 2u);
+    EXPECT_EQ(lif.rxBusySkips(), 0u);
+}
+
+TEST_F(Moving, TheReceiveBetweenSlotsIsNotBookedAsASlot) {
+    FakeMac mac;
+    lif.setCmdDispatcher(&mac);
+    lif.arm_source_ = Probe::ArmSource::Grid;
+    lif.listenWhileMoving();
+    EXPECT_EQ(mac.armed, 0) << "the hub promised nothing in this receive";
+}
+
+TEST_F(Moving, TheHeldReceiveIsBounded) {
+    lif.listenWhileMoving();
+    proto_sim_timer_advance_us(rxmove::kMaxListenUs + 100000);
+    lif.releaseHeldListen();
+    lif.listenWhileMoving();
+    EXPECT_EQ(r().count("lora_rxContinuous"), 1u)
+        << "a motor flag stuck on must not hold the receiver on for good";
 }

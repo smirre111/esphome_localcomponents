@@ -120,7 +120,20 @@ inline SemaphoreHandle_t xSemaphoreCreateMutex()          { return (SemaphoreHan
 // LoraInterface.cpp creates them. xSemaphoreTake below always succeeds, so
 // nothing here models contention — what the tests assert is the SEQUENCE the
 // file drives the radio through, not scheduling.
-inline SemaphoreHandle_t xSemaphoreCreateBinary()        { return (SemaphoreHandle_t)(uintptr_t)1; }
+// A test that needs contention (who owns the radio) names the one semaphore to
+// model as binary: a take of it while taken fails, after the wait has passed (one
+// thread: nobody could give it while the caller waited). All others always succeed.
+struct ProtoSimSemaphores {
+    SemaphoreHandle_t modelled = nullptr;
+    bool full[64] = {};
+    unsigned created = 0;
+};
+inline ProtoSimSemaphores &protoSimSem() { static ProtoSimSemaphores s; return s; }
+inline SemaphoreHandle_t xSemaphoreCreateBinary() {
+    const unsigned n = protoSimSem().created++ % 62 + 2;   // 1 is every mutex
+    protoSimSem().full[n] = false;
+    return (SemaphoreHandle_t)(uintptr_t) n;
+}
 inline BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t, BaseType_t *) { return pdTRUE; }
 
 // A yield request from an ISR. Nothing to yield to here — the harness has one
@@ -129,8 +142,17 @@ inline BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t, BaseType_t *) { retur
 // Variadic because ESP-IDF's own form takes either zero arguments or a
 // higher-priority-task-woken flag, and the node uses both spellings.
 #define portYIELD_FROM_ISR(...) do { } while (0)
-inline BaseType_t xSemaphoreTake(SemaphoreHandle_t, TickType_t) { return pdTRUE; }
-inline BaseType_t xSemaphoreGive(SemaphoreHandle_t)             { return pdTRUE; }
+extern "C" void proto_sim_timer_advance_us(int64_t delta_us);
+inline BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t wait) {
+    bool &full = protoSimSem().full[(uintptr_t) s % 64];
+    if (protoSimSem().modelled == s && !full) {
+        proto_sim_timer_advance_us((int64_t) wait * portTICK_PERIOD_MS * 1000);   // it waited
+        return pdFALSE;
+    }
+    full = false;
+    return pdTRUE;
+}
+inline BaseType_t xSemaphoreGive(SemaphoreHandle_t s) { protoSimSem().full[(uintptr_t) s % 64] = true; return pdTRUE; }
 
 // Task notification — no-op.
 inline BaseType_t xTaskNotifyGive(TaskHandle_t) { return pdTRUE; }
