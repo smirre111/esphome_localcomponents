@@ -6,6 +6,7 @@
 // moved verbatim. Loop task only (docs/threading-model.md).
 #include "lora_client_internal.h"
 #include "CmdIdSource.h"
+#include "esphome/components/lora_client/GroupCoordinator.h"   // kImmediateLeadUs
 
 namespace esphome
 {
@@ -66,6 +67,7 @@ namespace esphome
       // This node's own pending-ack window must not hold back its own retry burst.
       if (this->parent_ != nullptr)
         this->parent_->releaseListen(this->short_address_);
+      this->send_stop_now_(f);
       // The tracked command downlink is the one B1's gate is about: with
       // alignment on, this is the burst that must observably start on the
       // grid. With it off (the default) behaviour is byte-for-byte as before.
@@ -88,6 +90,26 @@ namespace esphome
         this->parent_->reserveListen(this->short_address_, mark,
                                      mark + (int64_t) kAckListenMs * 1000);
       }
+    }
+
+    // A STOP also goes out at once, one copy: a node whose motor runs is listening and needs
+    // no mark (the room path does the same, GroupCoordinator). Only for a node on the grid;
+    // any other gets a burst, which starts at once anyway. The same sealed frame as the one
+    // that follows, so the node runs it once. Nothing is booked for it: the command's ack,
+    // retries and timing are those of the frame that follows.
+    void LORAListener::send_stop_now_(const MacFrame &f)
+    {
+      const bool stop = this->ctl_cmd_.kind == TrackedOpKind::COVER &&
+                        this->ctl_cmd_.covop_case == LORA_COVER_OPERATION__COVOP_OPERATION &&
+                        this->ctl_cmd_.operation == COV_OPERATION__CMD_STOP;
+      if (!stop || !this->grid_aligned_ || this->parent_ == nullptr || !this->parent_->gridStarted())
+        return;
+      TxPolicy p      = this->tracked_op_policy_();
+      p.copies        = 1;
+      p.expects_reply = false;
+      p.earliest_us   = loratiming::fireInstantUs(esp_timer_get_time() + kImmediateLeadUs, 0);
+      p.on_mark       = false;
+      this->mac0_send_(f.bytes.data(), f.bytes.size(), p, f.seal);
     }
 
     // The Control channel's request: the command the slot describes, delivered by

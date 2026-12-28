@@ -186,10 +186,11 @@ namespace esphome
       return true;
     }
 
-    // WP6: the immediate copies of a STOP. The train begins after them.
+    // A STOP is also sent at once: a member whose motor runs is listening and needs no
+    // mark. The train begins after these copies.
     void GroupCoordinator::planImmediate_(Work &w, int64_t now, int64_t *not_before)
     {
-      if (!w.stop || !this->immediate_stop_)
+      if (!w.stop)
         return;
       int64_t t = now + kImmediateLeadUs;
       for (size_t i = 0; i < w.addrs.size(); ++i)

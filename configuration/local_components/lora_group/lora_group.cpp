@@ -24,12 +24,6 @@ namespace esphome
       }
     }
 
-    void LoraGroup::set_immediate_stop(bool on)
-    {
-      if (on)
-        lora_tracker::GroupHubHost::hub().set_immediate_stop(true);
-    }
-
     void LoraGroup::dump_config()
     {
       ESP_LOGCONFIG(TAG, "Room group %u, %u members:", (unsigned) this->group_id_,

@@ -171,13 +171,6 @@ namespace esphome
 
       Result command(uint8_t group_id, const GroupCommand &cmd);
 
-      // WP6, optional (default off): a STOP is also sent at once, one copy per placed member
-      // ahead of the train, for nodes that keep their receiver open while the motor runs
-      // (node CONFIG_BLINDS_RX_WHILE_MOVING). A node without it misses that copy and hears the
-      // train as before, a little later (the train starts after the immediate copies).
-      void setImmediateStop(bool on) { immediate_stop_ = on; }
-      bool immediateStop() const { return immediate_stop_; }
-
       // ---- completion (what each group-framed member answered, and the fallback) ----
       //
       // One record per room: a newer command for the room replaces it (its fallback is
@@ -242,7 +235,6 @@ namespace esphome
 
       GroupHost &host_;
       uint8_t    hub_addr_;
-      bool       immediate_stop_{false};
       std::vector<Pending> pending_;
     };
   }  // namespace lora_tracker

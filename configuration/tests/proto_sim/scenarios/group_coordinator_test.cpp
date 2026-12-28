@@ -287,13 +287,13 @@ TEST_F(Rig, AStopIsATrainOfFirstCopiesBackToBack) {
     host.members[18] = mode_b(5);
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
-    ASSERT_EQ(host.count(Sent::Placed), 2 * kStopCopies);   // see the repeat tests below
-    EXPECT_GE(host.sent[1].t0, host.sent[0].t0 + 70'000);
-    EXPECT_LT(host.sent[1].t0, host.sent[0].t0 + 400'000) << "the second copy does not wait for a reply window";
-    EXPECT_LT(host.sent[1].t0 - host.now, (int64_t) timedgrid::kRoundUs + 100'000)
+    ASSERT_EQ(host.count(Sent::Placed), 2 + 2 * kStopCopies);   // two at once, then the marks
+    EXPECT_GE(host.sent[3].t0, host.sent[2].t0 + 70'000);
+    EXPECT_LT(host.sent[3].t0, host.sent[2].t0 + 400'000) << "the second copy does not wait for a reply window";
+    EXPECT_LT(host.sent[3].t0 - host.now, (int64_t) timedgrid::kRoundUs + 100'000)
         << "both first copies inside one round";
-    EXPECT_FALSE(host.sent[0].expects_reply);
-    EXPECT_TRUE(host.sent[1].expects_reply);
+    EXPECT_FALSE(host.sent[2].expects_reply);
+    EXPECT_TRUE(host.sent[3].expects_reply);
 }
 
 // The STOP carries the instant of the room's ack window (where the last copy's reply window
@@ -308,7 +308,7 @@ TEST_F(Rig, AStopCarriesTheInstantOfTheAckWindowAndReportsNoStart) {
     const Decoded d = decode(host.sent[0].bytes, key);
     ASSERT_TRUE(d.ok);
     const int64_t anchor = (int64_t) d.op.start_round * (int64_t) timedgrid::kRoundUs + d.op.start_offset_us;
-    const int64_t last_end = std::max(host.sent[0].t0, host.sent[1].t0) + 70'000;
+    const int64_t last_end = std::max(host.sent[2].t0, host.sent[3].t0) + 70'000;
     EXPECT_EQ(anchor, last_end + groupbook::listenWindowMs(2) * 1000 + groupplan::kMotorLeadUs);
 }
 
@@ -321,17 +321,17 @@ TEST_F(Rig, AStopIsRepeatedOnEachPlacedMembersNextMarks) {
     host.members[18] = mode_b(5);
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
-    ASSERT_EQ(host.count(Sent::Placed), 6);
+    ASSERT_EQ(host.count(Sent::Placed), 8);
     for (int k = 1; k < kStopCopies; ++k)
         for (int m = 0; m < 2; ++m)
-            EXPECT_EQ(host.sent[2 * k + m].t0, host.sent[m].t0 + k * (int64_t) timedgrid::kRoundUs)
+            EXPECT_EQ(host.sent[2 + 2 * k + m].t0, host.sent[2 + m].t0 + k * (int64_t) timedgrid::kRoundUs)
                 << "copy " << k << " of member " << m << " is one round per repeat after its first";
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 8; ++i) {
         EXPECT_EQ(host.sent[i].skey, host.sent[0].skey);
         EXPECT_EQ(host.sent[i].gen, host.sent[0].gen) << "one command: the repeats are not a newer one";
         EXPECT_EQ(host.sent[i].bytes, host.sent[0].bytes) << "the same sealed frame";
     }
-    for (int i = 2; i < 6; ++i)
+    for (int i = 4; i < 8; ++i)
         EXPECT_FALSE(host.sent[i].expects_reply) << "a repeat is not answered: the hub may be sending the next copy";
 }
 
@@ -341,12 +341,12 @@ TEST_F(Rig, AStopIsRepeatedOnEachPlacedMembersNextMarks) {
 TEST_F(Rig, AFullPoolEndsTheRepeatsAtTheFirstRefusal) {
     host.members[17] = mode_b(3);
     host.members[18] = mode_b(5);
-    host.placed_limit = 3;                      // both primaries and one repeat, no more
+    host.placed_limit = 5;                      // two at once, both primaries, one repeat
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
-    EXPECT_EQ(host.count(Sent::Placed), 3);
-    EXPECT_EQ(host.placed_attempts, 4) << "one refused attempt, then it stops asking";
-    EXPECT_EQ(host.sent[2].t0, host.sent[0].t0 + (int64_t) timedgrid::kRoundUs);
+    EXPECT_EQ(host.count(Sent::Placed), 5);
+    EXPECT_EQ(host.placed_attempts, 6) << "one refused attempt, then it stops asking";
+    EXPECT_EQ(host.sent[4].t0, host.sent[2].t0 + (int64_t) timedgrid::kRoundUs);
     EXPECT_TRUE(r.members[0].queued) << "the primaries are not affected";
     EXPECT_TRUE(r.members[1].queued);
 }
@@ -360,19 +360,9 @@ TEST_F(Rig, AMoveIsNotRepeated) {
     EXPECT_EQ(host.count(Sent::Placed), 2);
 }
 
-// WP6 (optional, off by default): a node that keeps its receiver open while its motor runs
-// (node CONFIG_BLINDS_RX_WHILE_MOVING) needs no mark, so a STOP is also sent at once, one copy per
-// placed member, back to back, ahead of the train. Off, the STOP is exactly what it was.
-TEST_F(Rig, AnImmediateStopCopyIsOffUnlessAskedFor) {
-    host.members[17] = mode_b(3);
-    host.members[18] = mode_b(5);
-    const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
-    ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
-    EXPECT_EQ(host.count(Sent::Placed), 2 * kStopCopies);
-}
-
+// A node keeps its receiver open while its motor runs and needs no mark, so a STOP is also sent at
+// once, one copy per placed member, back to back, ahead of the train.
 TEST_F(Rig, AnImmediateStopCopyGoesOutAtOnceAheadOfTheTrain) {
-    coord.setImmediateStop(true);
     host.members[17] = mode_b(3);
     host.members[18] = mode_b(5);
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
@@ -402,7 +392,6 @@ TEST_F(Rig, AnImmediateStopCopyGoesOutAtOnceAheadOfTheTrain) {
 // A member whose mark falls inside the immediate copies' air gets its train copy after them, not
 // on top of them (the hub has one transmitter).
 TEST_F(Rig, ATrainCopyNeverOverlapsAnImmediateOne) {
-    coord.setImmediateStop(true);
     host.now = 10'400'000;                       // the next round starts 100 ms from now
     host.members[17] = mode_b(0);
     host.members[18] = mode_b(1);
@@ -414,7 +403,6 @@ TEST_F(Rig, ATrainCopyNeverOverlapsAnImmediateOne) {
 }
 
 TEST_F(Rig, AnImmediateStopCopyIsOnlyForAStopToPlacedMembers) {
-    coord.setImmediateStop(true);
     host.members[17] = mode_b(3);
     host.members[18] = mode_b(5);
     const auto mv = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
@@ -423,7 +411,6 @@ TEST_F(Rig, AnImmediateStopCopyIsOnlyForAStopToPlacedMembers) {
 
     FakeHost h2;
     GroupCoordinator c2{h2, 0x01};
-    c2.setImmediateStop(true);
     h2.members[17] = mode_a();
     h2.members[18] = mode_a();
     const auto st = c2.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
@@ -658,9 +645,9 @@ TEST_F(Rig, APlacedCopyOfAStopFollowsTheBurstWithoutAReplyWindowBetween) {
     const auto r = coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
     ASSERT_EQ(r.status, GroupCoordinator::Status::Sent);
     const int64_t burst_end = host.now + 20'000 + 16 * 88'000 + 70'000;
-    ASSERT_EQ(host.count(Sent::Placed), kStopCopies);
-    EXPECT_GE(host.sent[1].t0, burst_end);
-    EXPECT_LT(host.sent[1].t0, burst_end + 400'000);
+    ASSERT_EQ(host.count(Sent::Placed), 1 + kStopCopies);
+    EXPECT_GE(host.sent[2].t0, burst_end);
+    EXPECT_LT(host.sent[2].t0, burst_end + 400'000);
 }
 
 // ---- completion: acks by (key, FCNT), and the fallback (concept D12) ------------------

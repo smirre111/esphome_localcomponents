@@ -31,7 +31,6 @@ MULTI_CONF = True
 CONF_SUBNET_ADDRESS = "subnet_address"
 CONF_MEMBERS = "members"
 CONF_LORA_GROUP_ID = "lora_group_id"
-CONF_IMMEDIATE_STOP = "immediate_stop"
 
 # Mirrors groupplan::kMaxMembers / GroupKeyBook (2..6 members).
 MIN_MEMBERS = 2
@@ -57,7 +56,6 @@ CONFIG_SCHEMA = cv.Schema(
         # Optional: also send a room STOP at once (not only on each member's next mark).
         # Only for nodes built with CONFIG_BLINDS_RX_WHILE_MOVING; on any other node the
         # extra copy is missed and the STOP starts a little later. Hub-wide.
-        cv.Optional(CONF_IMMEDIATE_STOP, default=False): cv.boolean,
     }
 ).extend(cv.COMPONENT_SCHEMA)
 
@@ -127,7 +125,6 @@ async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     cg.add(var.set_group_id(config[CONF_SUBNET_ADDRESS]))
-    cg.add(var.set_immediate_stop(config[CONF_IMMEDIATE_STOP]))
     for m in config[CONF_MEMBERS]:
         member = await cg.get_variable(m)
         cg.add(var.add_member(member))

@@ -13035,3 +13035,53 @@ TEST(GroupKeyInstall, ANodeThatRefusesTheCaseIsNotAskedAgainUntilItsFirmwareChan
     f.clock.tick(2200);
     EXPECT_TRUE(groupInstallInFlight(f.rol));
 }
+
+// ---------------------------------------------------------------------------
+// A STOP goes out at once, then as any command (a moving node needs no mark)
+// ---------------------------------------------------------------------------
+
+namespace {
+// A node on the grid, a moment after a mark; returns the hub time the command was given.
+int64_t onGrid(real_helpers::RealHubHarness &h, bool aligned = true) {
+    ensure_psa_ready();
+    h.rol.registered_ = true;
+    h.tracker.startGrid();
+    h.rol.set_grid_aligned(aligned);
+    h.tracker.sim_now_us = h.tracker.gridAnchorUs() + 1;
+    return h.tracker.sim_now_us;
+}
+}  // namespace
+
+TEST(StopNow, AStopToANodeOnTheGridIsAlsoSentAtOnce) {
+    using namespace real_helpers;
+    RealHubHarness h{18, kMacRol2};
+    const int64_t now = onGrid(h);
+    h.rol.send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, COV_OPERATION__CMD_STOP, 0.0f);
+    ASSERT_EQ(h.tracker.sent_copies.size(), 2u);
+    EXPECT_EQ(h.tracker.sent_copies[0], 1) << "one copy, at once";
+    EXPECT_LT(h.tracker.sent_earliest_us[0], now + 100'000);
+    EXPECT_GT(h.tracker.sent_earliest_us[1], h.tracker.sent_earliest_us[0]) << "the command as usual follows";
+    const auto frames = h.radio.hub_to_node_frames();
+    ASSERT_EQ(frames.size(), 2u);
+    // Only the on-slot flag (byte 1) and so the tag differ: same counter, same body, so
+    // the node runs it once.
+    ASSERT_EQ(frames[0].bytes.size(), frames[1].bytes.size());
+    const auto a = frames[0].bytes, b = frames[1].bytes;
+    EXPECT_EQ(std::vector<uint8_t>(a.begin() + 2, a.end() - 8), std::vector<uint8_t>(b.begin() + 2, b.end() - 8));
+}
+
+TEST(StopNow, AMoveIsNotSentAtOnce) {
+    using namespace real_helpers;
+    RealHubHarness h{18, kMacRol2};
+    onGrid(h);
+    h.rol.send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, COV_OPERATION__CMD_OPEN, 0.0f);
+    EXPECT_EQ(h.tracker.sent_copies.size(), 1u);
+}
+
+TEST(StopNow, ANodeOffTheGridGetsItsBurstOnly) {
+    using namespace real_helpers;
+    RealHubHarness h{18, kMacRol2};
+    onGrid(h, /*aligned=*/false);
+    h.rol.send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, COV_OPERATION__CMD_STOP, 0.0f);
+    EXPECT_EQ(h.tracker.sent_copies.size(), 1u) << "a burst already starts at once";
+}
