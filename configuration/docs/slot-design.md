@@ -169,6 +169,64 @@ end of a fixed 5 ms check budget.
 corrections the once-a-second reset already sums up. Short errors from switching while the
 node is idle and awake (for example during reception) must be measured too.
 
+### 4.6 Measuring each end's transmit error (built 2026-12-28; node 2 fw 1.1.91 and hub)
+
+The radio raises TxDone on DIO0 when the last symbol is out, so `TxDone - air time` is the real
+start on air. Each end now files two numbers per transmit (`TxAccuracy.h`):
+
+- **software late:** TX register write minus the planned instant;
+- **radio start:** first symbol on air minus the TX register write (includes interrupt latency).
+
+Node: one `TXACC` log line per aimed uplink, with light sleep held off from the aim to TxDone.
+Hub: totals once a minute (`tx accuracy (totals)`), all downlinks.
+
+Also changed, to reduce the error itself:
+
+- node: the DIO0 mapping is written before the wait, so only the TX write follows the instant;
+- hub: the send task is raised above the main loop, which shares its core, until the TX write.
+
+**What this does not measure:** the receive timestamp on either end. It follows from the hub's
+uplink placement error once both transmit errors are known:
+`placement error = hub TX + node RX + node TX + hub RX + node clock`.
+
+**First hardware run** (node 2, six moves, about 2 minutes):
+
+| Term | Result |
+|---|---|
+| Node software late (8 uplinks) | 0.27 to 1.82 ms, median 1.6 ms: the 5 ms send budget was too short |
+| Node radio start (8) | 357 to 436 us, median 398 us |
+| Hub software late (about 500 downlinks) | about 30 us on average, apart from one frame 416 ms late |
+| Hub radio start (about 500) | mean 436 us, 196 to 1320 us |
+| Hub placement error of node 2's uplinks | median 4.0 ms late (1.5 ms in the run on 1.1.90) |
+
+**Open: about 1.4 to 3.7 ms is not explained.** It is the placement error less the two node terms,
+from the four uplinks that can be paired. It contains the hub's radio start, both receive
+timestamps and the node's clock error. Why the placement error grew since the last run is not
+known either; the hub change and a different node grid after reboot are both possible.
+
+**Then:** node send budget 8 ms (was 5) and 400 us radio start in the aim lead (fw 1.1.92). An ack
+is now aimed only if it asks more than 11.5 ms before the instant (was 8.1).
+
+**Comparison runs, 2026-12-28** (node 2 fw 1.1.92, twelve moves each):
+
+| Run | Hub build | Hub placement error of node 2 (in slot) |
+|---|---|---|
+| A | new | -1.2 to +0.3 ms (5 aimed), falling about 9 ppm; three at +11 to +12 ms, not aimed as far as the log shows |
+| B | previous | -0.8 to +0.15 ms (12), falling about 9 ppm |
+| A2 | new | +2.16 to +2.19 ms during the moves (4) |
+
+- Node software late: 1 to 7 us in all three runs. Radio start: median about 0.38 to 0.40 ms.
+- A and A2 are the same hub build with different offsets, so the offset is not set by the build.
+- **Drift:** the node learns its crystal rate from beacons only (one per 350 s), in part each
+  time: +4.7, +9.2, +9.9 ppm, reached about 30 minutes after a restart. Uncorrected, 9 ppm is
+  3.1 ms per beacon interval.
+- **Aim stops after a beacon** that changes the rate: the phase samples are discarded (54 to 2
+  in run B) and the node needs 8 again before it aims.
+- **Still unexplained:** an offset of up to about 2 ms that differs between runs. In A2 the node
+  reported its own receive phase error as about +0.25 ms while its uplinks landed 2.2 ms late.
+- A2: the hub logged no `RE-ESTABLISHED` line for node 2; its commands went as single shots and
+  were acknowledged.
+
 ### 4.5 When the requirement is not met
 
 A node whose phase is not trusted stops using slots. A hub that sees an uplink outside its

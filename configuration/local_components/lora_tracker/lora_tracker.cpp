@@ -220,6 +220,7 @@ namespace esphome
       // loop to here.
       this->drainTagLatencyReport_();
       this->drainTxAnomalyReport_();
+      this->drainTxAccuracyReport_();
       this->drainTrace_();
       this->logStackWatermarks_();
       esphome::delay(10);
@@ -1350,6 +1351,37 @@ namespace esphome
         vTaskDelayUntil(last_wake, frequency);
     }
 
+    // Take the TxDone edge of the copy just sent and file how it was timed. The
+    // edge is consumed here, so the RX path never mistakes it for a frame's.
+    void LORATracker::noteTxAccuracy_(int64_t target_us)
+    {
+      const int64_t txdone_us = this->takeIsrStamp_(esp_timer_get_time());
+      txaccuracy::Sample sample{};
+      if (!txaccuracy::measure(target_us, this->last_fire_us_, txdone_us,
+                               loratiming::downlinkTimeOnAirUs(this->tx_prepared_len_), sample))
+        return;
+      this->tx_acc_radio_.add(sample.radio_us);
+      if (target_us > 0)
+        this->tx_acc_late_.add(sample.late_us);
+    }
+
+    void LORATracker::drainTxAccuracyReport_()
+    {
+      const uint32_t n = this->tx_acc_radio_.n;
+      if (n == this->rep_acc_n_)
+        return;
+      const int64_t now = esp_timer_get_time();
+      if (this->rep_acc_us_ != 0 && now - this->rep_acc_us_ < 60000000)
+        return;
+      this->rep_acc_us_ = now;
+      this->rep_acc_n_  = n;
+      ESP_LOGI(TAG, "tx accuracy (totals): radio start n %u mean %d min %d max %d us; software late n %u mean %d "
+                    "min %d max %d us",
+               (unsigned) n, (int) this->tx_acc_radio_.mean_us(), (int) this->tx_acc_radio_.min_us,
+               (int) this->tx_acc_radio_.max_us, (unsigned) this->tx_acc_late_.n,
+               (int) this->tx_acc_late_.mean_us(), (int) this->tx_acc_late_.min_us, (int) this->tx_acc_late_.max_us);
+    }
+
     // The send task's anomaly counters, reported from the loop at most every
     // 10 s and only when one moved (HB8: nothing logs on the send task).
     void LORATracker::drainTxAnomalyReport_()
@@ -1533,6 +1565,9 @@ namespace esphome
       // downlink preamble and receives the uplink one, restored after the packet
       // in firePacket), so it stays.
       lora_setPreambleLength(loratiming::kDownlinkPreambleSymbols);
+      // TxDone raises DIO0 while this copy is on the air (firePacket maps it back).
+      lora_setInterruptMode(0 /* DIO0 */, LORA_IRQ_DIO0_TXDONE);
+      this->tx_prepared_len_ = (uint32_t) len;
 
       const int status = lora_beginPacket();
       if (status == 0)
@@ -1566,6 +1601,11 @@ namespace esphome
         ESP_LOGE(TAG, "firePacket with nothing prepared");
         return false;
       }
+
+      // Above the main loop, which shares this core, until the TX write is done:
+      // otherwise the tick can hand it the core just before the instant.
+      const UBaseType_t priority = uxTaskPriorityGet(nullptr);
+      vTaskPrioritySet(nullptr, kFirePriority);
 
       // Hold to the requested instant. A busy wait, deliberately: the whole
       // point of the split is that nothing schedulable stands between here and
@@ -1602,6 +1642,7 @@ namespace esphome
 
       this->last_fire_us_ = esp_timer_get_time();   // checked against the stamp
       lora_tx();   // THE fire instant
+      vTaskPrioritySet(nullptr, priority);
       this->trace_('T', 0, 0, 0, this->last_fire_us_);
 
       const int ok = lora_waitTxDone();
@@ -1610,6 +1651,8 @@ namespace esphome
       {
         ESP_LOGW(TAG, "TX timeout");
       }
+      this->noteTxAccuracy_(not_before_us);
+      lora_setInterruptMode(0 /* DIO0 */, LORA_IRQ_DIO0_RXDONE);
 
       lora_setPreambleLength(loratiming::kUplinkPreambleSymbols);
       this->tx_prepared_ = false;

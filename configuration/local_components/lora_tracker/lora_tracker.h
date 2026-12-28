@@ -24,6 +24,7 @@
 // including it here costs nothing; qualified path for the same reason as
 // TimedGrid.h in the .cpp.
 #include "esphome/components/lora_client/TxQueue.h"
+#include "esphome/components/lora_client/TxAccuracy.h"
 // Section 4.4's beacon authenticator. Dependency-free (no PSA), like TxQueue.h
 // above — only the byte LAYOUT lives there; the PSA call stays in the .cpp.
 #include "esphome/components/lora_client/FrameCrypto.h"
@@ -594,6 +595,16 @@ namespace esphome
       // The instant lora_tx() was called for the last copy, and how many copies
       // missed their stamped instant. See kStampLeadUs.
       int64_t last_fire_us_{0};
+      // Transmit accuracy, from the TxDone edge on DIO0 (send task writes,
+      // loop() reports): the TX write after its instant, and write to on air.
+      txaccuracy::Stat tx_acc_late_{};
+      txaccuracy::Stat tx_acc_radio_{};
+      uint32_t         tx_prepared_len_{0};
+      uint32_t         rep_acc_n_{0};
+      int64_t          rep_acc_us_{0};
+      void noteTxAccuracy_(int64_t target_us);
+      void drainTxAccuracyReport_();
+      static constexpr UBaseType_t kFirePriority = 4;   // below the RX task (5)
       uint32_t tx_stamp_misses_{0};
       // H-1 (mac-separation-implementation-plan.md's hardware acceptance
       // gates): per-copy tag-write latency (stamp -> tag written, i.e. the
@@ -686,6 +697,10 @@ namespace esphome
       int txIntervalMs{roundDurationMs / txSlotsPerRound};
 
     public:
+      const txaccuracy::Stat &txLateStat() const { return tx_acc_late_; }
+      const txaccuracy::Stat &txRadioStat() const { return tx_acc_radio_; }
+      // Test seam: the DIO0 edge, as the ISR would report it.
+      void noteDio0EdgeForTest(int64_t us) { this->noteIsrStamp_(us); }
     };
 
     // NOLINTNEXTLINE

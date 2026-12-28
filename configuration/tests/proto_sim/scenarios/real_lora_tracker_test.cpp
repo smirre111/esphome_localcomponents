@@ -2217,3 +2217,54 @@ TEST(RealTrackerPower, ABlockMayChooseThePinAndRestoreReturnsToTheConfiguredOne)
     EXPECT_EQ(g_stub_tx_pin, 0);
     EXPECT_EQ(g_stub_tx_level, 8);
 }
+
+// The DIO0 edge `radio_us` + the air time after the TX write, as the radio
+// raises TxDone.
+static void txDoneAfter(LORATracker &t, size_t len, int64_t radio_us) {
+    lorahal::rec().on_tx = [&t, len, radio_us](size_t) {
+        const int64_t air = (int64_t) loratiming::downlinkTimeOnAirUs((uint32_t) len);
+        proto_sim_timer_advance_us(air + radio_us);
+        t.noteDio0EdgeForTest(esp_timer_get_time());
+    };
+}
+
+TEST(RealTracker, TxDoneGivesTheRadiosStartAndTheSoftwaresLateness) {
+    lorahal::rec().reset();
+    LORATracker t;
+    uint8_t frame[24] = {0};
+    txDoneAfter(t, sizeof(frame), 180);
+    t.sendPacketAt(frame, sizeof(frame), esp_timer_get_time() + 2000);
+
+    ASSERT_EQ(t.txRadioStat().n, 1u);
+    EXPECT_NEAR(t.txRadioStat().mean_us(), 180, 30);
+    ASSERT_EQ(t.txLateStat().n, 1u);
+    EXPECT_NEAR(t.txLateStat().mean_us(), 0, 30);
+    EXPECT_EQ(lorahal::rec().dio0_mode, 0x0 /* LORA_IRQ_DIO0_RXDONE */)
+        << "left on TXDONE, the next frame received raises no interrupt";
+}
+
+TEST(RealTracker, AnUnplacedCopyHasNoLatenessAndAMissingEdgeNoSample) {
+    lorahal::rec().reset();
+    LORATracker t;
+    uint8_t frame[24] = {0};
+    txDoneAfter(t, sizeof(frame), 180);
+    t.sendPacketAt(frame, sizeof(frame), 0);
+    EXPECT_EQ(t.txRadioStat().n, 1u);
+    EXPECT_EQ(t.txLateStat().n, 0u);
+
+    lorahal::rec().on_tx = nullptr;
+    t.sendPacketAt(frame, sizeof(frame), 0);
+    EXPECT_EQ(t.txRadioStat().n, 1u) << "no edge, or the last copy's, is no sample";
+}
+
+TEST(RealTracker, TheSendTaskOutranksTheMainLoopUntilTheTxWrite) {
+    lorahal::rec().reset();
+    LORATracker t;
+    uint8_t frame[24] = {0};
+    proto_sim_task_priority = 1;
+    UBaseType_t at_fire = 0;
+    lorahal::rec().on_tx = [&at_fire](size_t) { at_fire = proto_sim_task_priority; };
+    t.sendPacketBytes(frame, sizeof(frame));
+    EXPECT_GT(at_fire, 1u);
+    EXPECT_EQ(proto_sim_task_priority, 1u);
+}

@@ -962,7 +962,9 @@ TEST_F(Moving, TheHeldReceiveIsBounded) {
 // An aimed uplink fires at the END of its check budget, not when the check
 // happens to finish: the hub measures it against one instant.
 TEST_F(Iface, AnAimedUplinkFiresAtItsInstantNotWhenTheCheckFinishes) {
-    FakeMac mac; mac.aim_in_us = 2000;
+    // The check started 5 ms ago: the wait left is short enough for the host, where
+    // the spin limit passes in a few ms.
+    FakeMac mac; mac.aim_in_us = -5000;
     lif.setCmdDispatcher(&mac);
     queueOneFrame(lif, kSenseFrame, 2);
     answerCadWith(lif, 0);
@@ -971,6 +973,60 @@ TEST_F(Iface, AnAimedUplinkFiresAtItsInstantNotWhenTheCheckFinishes) {
     ASSERT_EQ(r().packets.size(), 1u);
     ASSERT_NE(mac.aimed_at, 0);
     EXPECT_GE(done, mac.aimed_at + (int64_t) chansense::kAimedCheckUs);
+}
+
+TEST_F(Iface, TxDoneOfAnAimedUplinkGivesItsTimingAndLetsTheNodeSleep) {
+    // The check started 5 ms ago: the wait left is short enough for the host, where
+    // the spin limit passes in a few ms.
+    FakeMac mac; mac.aim_in_us = -5000;
+    lif.setCmdDispatcher(&mac);
+    queueOneFrame(lif, kSenseFrame, 2);
+    answerCadWith(lif, 0);
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());
+    const int64_t sent = esp_timer_get_time();
+    ASSERT_EQ(r().packets.size(), 1u);
+    EXPECT_TRUE(lif.txHeldAwake()) << "a sleep before TxDone would be read as a slow radio";
+    EXPECT_EQ(r().dio_mode[0], (uint8_t) LORA_IRQ_DIO0_TXDONE);
+
+    const int64_t air = (int64_t) loratiming::uplinkTimeOnAirUs((uint32_t) r().packets[0].size());
+    lif.noteTxDone(sent + air + 200);
+    ASSERT_EQ(lif.txSamples(), 1u);
+    // `sent` is read after the call returns, and the host clock is the real one:
+    // both may only add to these, by however long the PC took.
+    EXPECT_GE(lif.lastTxSample().radio_us, 200);
+    EXPECT_LT(lif.lastTxSample().radio_us, 10000);
+    EXPECT_GE(lif.lastTxSample().late_us, 0);
+    EXPECT_LT(lif.lastTxSample().late_us, 10000);
+    EXPECT_FALSE(lif.txHeldAwake());
+
+    lif.noteTxDone(sent + air + 200);
+    EXPECT_EQ(lif.txSamples(), 1u) << "one sample per aimed uplink";
+}
+
+TEST_F(Iface, AnUnaimedUplinkIsNotMeasuredAndHoldsNothing) {
+    FakeMac mac;
+    lif.setCmdDispatcher(&mac);
+    queueOneFrame(lif, kSenseFrame, 2);
+    answerCadWith(lif, 0);
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());
+    EXPECT_FALSE(lif.txHeldAwake());
+    lif.noteTxDone(esp_timer_get_time() + 100000);
+    EXPECT_EQ(lif.txSamples(), 0u);
+}
+
+TEST(TxAccuracy, ATxDoneThatCannotBeThisFramesIsRefused) {
+    txaccuracy::Sample s{};
+    EXPECT_FALSE(txaccuracy::measure(1000, 1000, 900, 20000, s)) << "before the write";
+    EXPECT_FALSE(txaccuracy::measure(1000, 1000, 1000 + 20000 + 30000, 20000, s)) << "far too late";
+    EXPECT_FALSE(txaccuracy::measure(1000, 1000, 2000, 40000, s)) << "far too early";
+    ASSERT_TRUE(txaccuracy::measure(1000, 1500, 1500 + 20000 + 120, 20000, s));
+    EXPECT_EQ(s.late_us, 500);
+    EXPECT_EQ(s.radio_us, 120);
+    txaccuracy::Stat st;
+    st.add(10); st.add(-4); st.add(30);
+    EXPECT_EQ(st.min_us, -4);
+    EXPECT_EQ(st.max_us, 30);
+    EXPECT_EQ(st.mean_us(), 12);
 }
 
 // A move holds both: without the APB lock the CPU keeps scaling and esp_timer,

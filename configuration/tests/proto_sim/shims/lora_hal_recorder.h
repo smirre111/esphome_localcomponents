@@ -69,6 +69,8 @@ struct Recorder {
     // What lora_lastTxDoneUs() reports. Set by a test that cares.
     int64_t txdone_us{0};
 
+    uint8_t dio0_mode{0};   // last mapping of DIO0
+
     void queueRx(std::vector<uint8_t> frame) { inbox.push_back(std::move(frame)); }
 
     void reset() {

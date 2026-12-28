@@ -5144,7 +5144,7 @@ TEST_F(RealNodeFixture, AnAckIsAimedAtTheMarkTheHubWillSubtract) {
     const int64_t t0 = cad_start + CmdDispatcherTestPeer::kUplinkAimLeadUs;
     // The send fires at cad_start + kAimedCheckUs; the preamble must be what is left.
     EXPECT_EQ(CmdDispatcherTestPeer::kUplinkAimLeadUs - (int64_t) chansense::kAimedCheckUs,
-              (int64_t) loratiming::kUplinkPreambleToT0Us);
+              (int64_t) loratiming::kUplinkPreambleToT0Us + 400 /* radio start */);
     EXPECT_EQ(t0 - (int64_t) disp.gridState().params.ul_offset_us, mark);
     EXPECT_EQ(disp.uplinkAimHits(), 1u);
     EXPECT_EQ(disp.uplinkAimMisses(), 0u);

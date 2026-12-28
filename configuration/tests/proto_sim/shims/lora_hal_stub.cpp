@@ -259,8 +259,8 @@ void lora_setGain(uint8_t gain) {
 }
 
 void lora_setInterruptMode(uint8_t pin, uint8_t mode) {
-    (void) pin;
-    (void) mode;
+    if (pin == 0)
+        lorahal::rec().dio0_mode = mode;
     lorahal::rec().note("lora_setInterruptMode");
 }
 
