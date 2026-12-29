@@ -2370,6 +2370,52 @@ TEST(RealTrackerStamped, AnUnstampedFrameIsNotReported) {
     EXPECT_EQ(stampedReport({400, 400, 400}, false).find("stamped frame"), std::string::npos);
 }
 
+// Sends a frame aimed `ahead_us` from now (negative: already past) whose TxDone
+// follows `radio_us` + the air time after the write; returns what was logged.
+static std::string lateReport(int64_t ahead_us, int64_t radio_us, bool placed = true) {
+    lorahal::rec().reset();
+    proto_sim_timer_reset();
+    proto_sim_timer_set_now_us(3'000'000);
+    LORATracker t;
+    uint8_t frame[24] = {0};
+    txDoneAfter(t, sizeof(frame), radio_us);
+    // The poll sees the flag 100 us after the interrupt would have.
+    const auto edge = lorahal::rec().on_tx;
+    lorahal::rec().on_tx = [edge](size_t n) {
+        edge(n);
+        lorahal::rec().txdone_us = esp_timer_get_time() + 100;
+    };
+    testing::internal::CaptureStderr();
+    t.sendPacketAt(frame, sizeof(frame), placed ? esp_timer_get_time() + ahead_us : 0);
+    t.reportLateTransmit();
+    t.reportLateTransmit();
+    const std::string out = testing::internal::GetCapturedStderr();
+    lorahal::rec().on_tx = nullptr;
+    return out;
+}
+
+TEST(RealTrackerLate, AWriteThatMissedItsInstantSaysSoOnce) {
+    const std::string out = lateReport(-3000, 400);
+    EXPECT_NE(out.find("late transmit, 24 B, +3400 us after its instant: ready +3000, TX write +3000, "),
+              std::string::npos) << out;
+    EXPECT_NE(out.find("interrupt +3400 us"), std::string::npos) << out;
+    EXPECT_EQ(occurrences(out, "late transmit"), 1u) << out;
+}
+
+TEST(RealTrackerLate, AnOnTimeWriteWithALateTxDoneShowsWhereTheTimeWent) {
+    const std::string out = lateReport(2000, 2700);
+    const int64_t air = (int64_t) loratiming::downlinkTimeOnAirUs(24);
+    EXPECT_NE(out.find("+2700 us after its instant: ready -2000, TX write +0, "), std::string::npos) << out;
+    // The fake radio's air time passes inside the write.
+    EXPECT_NE(out.find("write done +" + std::to_string(air + 2700) + ", TxDone polled +2800, "
+                       "interrupt +2700 us"), std::string::npos) << out;
+}
+
+TEST(RealTrackerLate, AFrameOnTimeOrWithoutAnInstantIsNotReported) {
+    EXPECT_EQ(lateReport(2000, 550).find("late transmit"), std::string::npos);
+    EXPECT_EQ(lateReport(2000, 2700, /*placed=*/false).find("late transmit"), std::string::npos);
+}
+
 TEST(RealTracker, TheSendTaskOutranksTheMainLoopUntilTheTxWrite) {
     lorahal::rec().reset();
     LORATracker t;

@@ -631,6 +631,20 @@ namespace esphome
       std::atomic<bool>  stamped_report_due_{false};
       void noteStampedCopy_(const mac0::WireBurstFrame &frame, int64_t stamp_at_us);
       void publishStampedBurst_();
+      // Where the time went on a transmit that went out more than kLateTxUs
+      // after its instant: all against that instant, the last three also less
+      // the air time. One slot, taken by loop(); a second one meanwhile is lost.
+      struct LateTx
+      {
+        uint16_t len{0};
+        bool     timed{false};
+        int32_t  on_air_us{0}, ready_us{0}, write_us{0}, written_us{0}, polled_us{0};
+      };
+      static constexpr int32_t kLateTxUs = 1000;   // radio start alone is 210..600
+      int64_t            tx_ready_us_{0};
+      LateTx             late_tx_{};
+      std::atomic<bool>  late_tx_due_{false};
+      void noteLateTx_(int64_t target_us, int64_t written_us);
       void drainTxAccuracyReport_();
       static constexpr UBaseType_t kFirePriority = 4;   // below the RX task (5)
       uint32_t tx_stamp_misses_{0};
@@ -730,6 +744,8 @@ namespace esphome
       // Logs, once, how far from their stamps the last stamped frame's copies
       // went on air: a node takes its anchor from the stamp. Called from loop().
       void reportStampedOnAir();
+      // Logs, once, the last late transmit. Called from loop().
+      void reportLateTransmit();
       const txaccuracy::Stat &txLateStat() const { return tx_acc_late_; }
       const txaccuracy::Stat &txRadioStat() const { return tx_acc_radio_; }
       // Test seam: the DIO0 edge, as the ISR would report it.

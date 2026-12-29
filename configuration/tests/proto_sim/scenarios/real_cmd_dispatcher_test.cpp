@@ -9208,7 +9208,7 @@ void driftingFrames(CmdDispatcherTestPeer &disp, uint32_t first_msgid, uint32_t 
 }
 }  // namespace
 
-TEST_F(RealNodeFixture, StampedFramesTeachTheRateWithinAMinuteAndKeepThePhaseSamples) {
+TEST_F(RealNodeFixture, StampedFramesTeachTheRateOverFiveMinutesAndKeepThePhaseSamples) {
     useSession();
     // Stamped, so a beacon has a reference it could learn against.
     deliverStampedGridSync(disp, 740, /*err_us=*/0);
@@ -9216,25 +9216,25 @@ TEST_F(RealNodeFixture, StampedFramesTeachTheRateWithinAMinuteAndKeepThePhaseSam
 
     driftingFrames(disp, 741, 20, 10, 10);           // 54 s: too short to say
     EXPECT_EQ(disp.clockRatePpbForTest(), 0);
-    driftingFrames(disp, 751, 60, 4, 10);
+    driftingFrames(disp, 751, 220, 4, 10);           // five and a half minutes
     EXPECT_NEAR(disp.clockRatePpbForTest(), 10000, 500);
     EXPECT_EQ(disp.gridState().rate_ppb, disp.clockRatePpbForTest());
     EXPECT_GE(disp.phaseStats().n, 14u) << "a better rate must not discard the evidence";
     EXPECT_EQ(disp.phaseStats().outside_guard, 0u);
 
     // The grid now predicts the next frame, two minutes on.
-    driftingFrames(disp, 760, 100, 1, 10);
+    driftingFrames(disp, 760, 320, 1, 10);
     EXPECT_LE(std::abs(disp.phaseStats().last_us), 200);
 
     // A beacon that reads 2 ms early (as the first hardware beacon did against the
     // stamped frames) must not be taken for drift since the GridSync.
     const int32_t learned = disp.clockRatePpbForTest();
     const uint32_t bslot  = disp.gridState().params.beacon_slot;
-    auto bc = build_grid_beacon(233, bslot, 800);
+    auto bc = build_grid_beacon(466, bslot, 800);
     gridstate::State early = disp.gridState();
     early.anchor_us -= 2000;
     disp.onReceiveNew(bc.data(), static_cast<int>(bc.size()),
-                      rx_for_truth(early, 233, (uint32_t) bc.size()));
+                      rx_for_truth(early, 466, (uint32_t) bc.size()));
     EXPECT_EQ(disp.clockRatePpbForTest(), learned);
 }
 
@@ -9244,7 +9244,7 @@ TEST_F(RealNodeFixture, TheSampleThatSetsTheRateIsRestatedAgainstIt) {
     disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
     const gridstate::State truth_grid = disp.gridState();
     int i = 0;
-    for (; i < 20 && disp.clockRatePpbForTest() == 0; ++i) {
+    for (; i < 60 && disp.clockRatePpbForTest() == 0; ++i) {
         const uint32_t round = 20 + (uint32_t) i * 4;
         auto f = pack_stamped_sysop(741 + (uint32_t) i, round, 463'000);
         gridstate::State truth = truth_grid;
@@ -9255,7 +9255,7 @@ TEST_F(RealNodeFixture, TheSampleThatSetsTheRateIsRestatedAgainstIt) {
     }
     ASSERT_NE(disp.clockRatePpbForTest(), 0);
     EXPECT_LE(std::abs(disp.phaseStats().last_us), 100)
-        << "600 us of drift belonged to the old rate";
+        << "3 ms of drift belonged to the old rate";
 }
 
 TEST_F(RealNodeFixture, ANewGridSyncStartsTheRateFitAgain) {
@@ -9265,7 +9265,7 @@ TEST_F(RealNodeFixture, ANewGridSyncStartsTheRateFitAgain) {
     driftingFrames(disp, 741, 20, 10, 10);
     auto again = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/760);
     disp.onReceiveNew(again.data(), static_cast<int>(again.size()));
-    driftingFrames(disp, 761, 60, 4, 10);
+    driftingFrames(disp, 761, 220, 4, 10);
     EXPECT_EQ(disp.clockRatePpbForTest(), 0)
         << "a restarted hub has a new time axis: old points do not belong to it";
 }
@@ -9276,7 +9276,7 @@ TEST(RateFit, ALineThroughJitterIsBelievedOnlyWhenItIsGoodEnough) {
     int64_t off = 0;
     const int64_t jitter[] = {100, -80, 50, -100, 90, -40, 20, -60};
     for (int i = 0; i < 16; ++i) {
-        const int64_t x = 1'000'000'000LL + i * 6'000'000LL;
+        const int64_t x = 1'000'000'000LL + i * 24'000'000LL;   // six minutes
         fit.add(x, 5'000 + (x - 1'000'000'000LL) / 100'000 /* +10 ppm */ + jitter[i % 8]);
     }
     ASSERT_TRUE(fit.estimate(1'090'000'000LL, ppb, off));
@@ -9287,6 +9287,10 @@ TEST(RateFit, ALineThroughJitterIsBelievedOnlyWhenItIsGoodEnough) {
     for (int i = 0; i < 16; ++i)
         noisy.add(i * 6'000'000LL, (i % 2 ? 2'000 : -2'000) + i);
     EXPECT_FALSE(noisy.estimate(0, ppb, off)) << "2 ms of scatter cannot give 1.5 ppm in 90 s";
+    ratefit::Fit scattered;
+    for (int i = 0; i < 16; ++i)
+        scattered.add(i * 24'000'000LL, (i % 2 ? 2'000 : -2'000) + i);
+    EXPECT_FALSE(scattered.estimate(0, ppb, off)) << "nor in six minutes with this few";
 
     ratefit::Fit short_run;
     for (int i = 0; i < 16; ++i)
@@ -9374,8 +9378,9 @@ TEST_F(RealNodeFixture, ARateFromStampedFramesCountsAsSettled) {
     auto gs = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/740);
     disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
     driftingFrames(disp, 741, 20, 14, 10);
+    driftingFrames(disp, 755, 220, 4, 10);
     ASSERT_NE(disp.clockRatePpbForTest(), 0);
-    EXPECT_NEAR(beaconLate(disp, 233, 800, 600), 300, 2);
+    EXPECT_NEAR(beaconLate(disp, 466, 800, 600), 300, 2);
 }
 
 TEST_F(RealNodeFixture, AnAnchorTakenOnAnUnsettledClockIsReplacedWhole) {
@@ -9413,6 +9418,35 @@ TEST_F(RealNodeFixture, TheSamplesMoveWithTheAnchorTheFirstBeaconCorrects) {
     ASSERT_EQ(disp.phaseStats().n, 1u);
     beaconLate(disp, 699, 3, 1200);
     EXPECT_NEAR(disp.phaseStats().min_us, 0, 5) << "the earlier sample is on the corrected anchor";
+}
+
+TEST_F(RealNodeFixture, TheOffsetOneBeaconLeftBehindIsNotTakenForDriftByTheNext) {
+    useSession();
+    settleOnTwoBeacons(disp);
+    beaconLate(disp, 699, 3, 1500);                       // half taken: 750 us stay behind
+    ASSERT_NEAR(disp.clockRatePpbForTest(), 4292 / 8, 3);
+    // The same hub as before, 1500 us late: the node's mark has since moved 750 + 187 us.
+    beaconLate(disp, 932, 4, 563);
+    EXPECT_NEAR(disp.clockRatePpbForTest(), 536 - 535 / 8, 5) << "563 - 750 left behind is drift the other way";
+}
+
+TEST_F(RealNodeFixture, ALargeErrorAfterAHalfStepDoesNotOvershootTheRate) {
+    useSession();
+    settleOnTwoBeacons(disp);
+    beaconLate(disp, 699, 3, 1500);
+    beaconLate(disp, 932, 4, 2500);
+    EXPECT_NEAR(disp.clockRatePpbForTest(), 536 + 5007, 10) << "750 of the 2500 us were already known";
+}
+
+TEST_F(RealNodeFixture, ARateNeedsFiveMinutesOfStampedFrames) {
+    useSession();
+    auto gs = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/740);
+    disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
+    driftingFrames(disp, 741, 10, 10, 10);
+    driftingFrames(disp, 751, 140, 4, 10);      // 217 s from the first
+    EXPECT_EQ(disp.clockRatePpbForTest(), 0);
+    driftingFrames(disp, 755, 220, 4, 10);      // 337 s
+    EXPECT_NEAR(disp.clockRatePpbForTest(), 10000, 500);
 }
 
 TEST(TrackLoop, AConstantRateErrorIsTakenUpOverSeveralBeacons) {

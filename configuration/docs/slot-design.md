@@ -330,6 +330,21 @@ instants are busy-waited on the same clock. Tick counts stored in frame buffers 
 calculation. The hub's poll fallback for a frame without an edge is esp_timer too but only good to half
 the poll gap; unplaced burst copies are paced by 1 ms ticks, each stamped with its real fire instant.
 
+On hardware 2026-12-29 (node 2 fw 1.1.95, logs/20261229_102838_stamped, logs/hub_stamped.log, 75 min, no
+moves): 101 stamped bursts, first copy on air p50 +0.55 ms, p90 +0.60 ms after its stamp; 5 bursts had a
+copy above 1.2 ms (up to 3.5 ms), some with a late TX write (1.0 to 3.3 ms), some with the write on time
+and a late TxDone. Beacons went on air +0.22 to +0.56 ms. Node 2 read them -0.51, -1.57, -2.15, +1.28,
++1.58, +1.22, +1.13, +0.94, +0.67, +0.64, +0.73, +0.43 ms: the rate from stamped frames was about
+13.5 ppm (inferred: the fit logs nothing; 8 points over 128 s, mostly in two clusters) against about
+9 to 10, and the tracking loop then counted the half of the offset it had left uncorrected as rate error,
+overshooting to 6.8 ppm. The new wake range and first-beacon-after-time-sync path were not exercised
+beyond normal stamps (43 corrected, 1 at 87 ms).
+
+Changes after that run, on the PC only (suites 2067 and 34 pass, both firmwares build): the beacon rate is
+computed from the error minus what the previous beacon left uncorrected; the stamped-frame rate fit needs
+300 s of span (was 60 s); the hub logs where the time went on a transmit more than 1 ms late ("late
+transmit ...": ready, TX write, write done, TxDone polled and by interrupt).
+
 **Still to check:** uplink placement as the hub sees it over a longer run with moves (this run
 gave only two in-slot samples, +0.13 and +0.90 ms).
 

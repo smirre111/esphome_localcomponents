@@ -223,6 +223,7 @@ namespace esphome
       this->drainTxAccuracyReport_();
       this->reportBeaconOnAir();
       this->reportStampedOnAir();
+      this->reportLateTransmit();
       this->drainTrace_();
       this->logStackWatermarks_();
       esphome::delay(10);
@@ -1450,6 +1451,38 @@ namespace esphome
                  (unsigned) b.copies, (int) b.min_us, (int) b.max_us, (int) b.first_us, (int) b.write_max_us);
     }
 
+    // Send task, after TxDone: keeps the figures of a late transmit for loop().
+    void LORATracker::noteLateTx_(int64_t target_us, int64_t written_us)
+    {
+      const int32_t write_us  = (int32_t) (this->last_fire_us_ - target_us);
+      const int32_t on_air_us = write_us + (this->last_tx_timed_ ? this->last_tx_radio_us_ : 0);
+      if (on_air_us <= kLateTxUs || this->late_tx_due_.load(std::memory_order_acquire))
+        return;
+      LateTx &l    = this->late_tx_;
+      l.len        = (uint16_t) this->tx_prepared_len_;
+      l.timed      = this->last_tx_timed_;
+      l.on_air_us  = on_air_us;
+      l.ready_us   = (int32_t) (this->tx_ready_us_ - target_us);
+      l.write_us   = write_us;
+      l.written_us = (int32_t) (written_us - target_us);
+      l.polled_us  = (int32_t) (lora_lastTxDoneUs() - target_us -
+                               (int64_t) loratiming::downlinkTimeOnAirUs(this->tx_prepared_len_));
+      this->late_tx_due_.store(true, std::memory_order_release);
+    }
+
+    void LORATracker::reportLateTransmit()
+    {
+      if (!this->late_tx_due_.load(std::memory_order_acquire))
+        return;
+      const LateTx l = this->late_tx_;
+      this->late_tx_due_.store(false, std::memory_order_release);
+      // TxDone by interrupt, less the air time, is the on-air figure itself.
+      ESP_LOGW(TAG, "late transmit, %u B, %+d us after its instant: ready %+d, TX write %+d, write done %+d, "
+                    "TxDone polled %+d, interrupt %+d us%s",
+               (unsigned) l.len, (int) l.on_air_us, (int) l.ready_us, (int) l.write_us, (int) l.written_us,
+               (int) l.polled_us, (int) (l.timed ? l.on_air_us : 0), l.timed ? "" : " (none)");
+    }
+
     void LORATracker::drainTxAccuracyReport_()
     {
       const uint32_t n = this->tx_acc_radio_.n;
@@ -1661,6 +1694,7 @@ namespace esphome
       }
 
       lora_write(data, len);
+      this->tx_ready_us_ = esp_timer_get_time();
       this->tx_prepared_ = true;
       return status != 0;
     }
@@ -1727,6 +1761,7 @@ namespace esphome
 
       this->last_fire_us_ = esp_timer_get_time();   // checked against the stamp
       lora_tx();   // THE fire instant
+      const int64_t written_us = esp_timer_get_time();
       vTaskPrioritySet(nullptr, priority);
       this->trace_('T', 0, 0, 0, this->last_fire_us_);
 
@@ -1737,6 +1772,8 @@ namespace esphome
         ESP_LOGW(TAG, "TX timeout");
       }
       this->noteTxAccuracy_(not_before_us);
+      if (ok != 0 && not_before_us > 0)
+        this->noteLateTx_(not_before_us, written_us);
       lora_setInterruptMode(0 /* DIO0 */, LORA_IRQ_DIO0_RXDONE);
 
       lora_setPreambleLength(loratiming::kUplinkPreambleSymbols);
