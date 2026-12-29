@@ -231,7 +231,7 @@ TEST(MacWireV1Burst, ASealedCopyLeavesAtItsStampedInstantWithItsTagAlreadyWritte
     const int64_t stamped_t0 = t.gridAnchorUs() + (int64_t) h.fire_round * (int64_t) timedgrid::kRoundUs +
                                (int64_t) h.fire_offset_us;
     EXPECT_EQ(stamped_t0, mark_t0) << "the stamp declares the mark";
-    EXPECT_EQ(lorahal::rec().tx_us[0], fire) << "the copy fires ON its stamped instant";
+    EXPECT_EQ(lorahal::rec().tx_us[0], fire - (int64_t) esphome::lora_tracker::kRadioStartUs) << "on air at its stamped instant";
     EXPECT_LT((int64_t) g_log.binding, fire) << "and its tag was complete before it";
     EXPECT_EQ(t.stampMisses(), 0u);
 }
@@ -263,7 +263,7 @@ TEST(MacWireV1Burst, TheNodesT0FromTheFinalOnAirLengthIsTheStampedT0) {
                                   a == macwire::Auth::Session ? &fakeSealer : nullptr, kBinding);
                 ASSERT_EQ(lorahal::rec().packets.size(), 1u);
                 const auto &p = lorahal::rec().packets[0];
-                const int64_t tx_start = lorahal::rec().tx_us[0];
+                const int64_t tx_start = lorahal::rec().tx_us[0] + (int64_t) esphome::lora_tracker::kRadioStartUs;   // on air
                 const int64_t rxdone   = tx_start + (int64_t) loratiming::kDownlinkPreambleToT0Us +
                                          (int64_t) loratiming::t0ToRxDoneUs((uint32_t) p.size());
                 const int64_t node_t0  = loratiming::t0FromRxDoneUs(rxdone, (uint32_t) p.size());
@@ -356,7 +356,7 @@ TEST(MacWireV1Burst, ModeTestMarksOfEveryLengthLeaveOnTheirOwnSlotMark) {
             proto_sim_timer_set_now_us(release);
             ASSERT_TRUE(t.serviceTxQueue(release)) << "body " << body << " mark " << k;
             const auto &pk = lorahal::rec().packets.back();
-            EXPECT_EQ(lorahal::rec().tx_us.back(), p.earliest_us) << "body " << body << " mark " << k;
+            EXPECT_EQ(lorahal::rec().tx_us.back(), p.earliest_us - (int64_t) esphome::lora_tracker::kRadioStartUs) << "body " << body << " mark " << k;
             macwire::WireHdr got;
             size_t off = 0, blen = 0;
             ASSERT_TRUE(macwire::decode(pk.data(), pk.size(), &got, &off, &blen));

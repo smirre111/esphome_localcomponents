@@ -679,7 +679,7 @@ TEST(RealTrackerTx, APlacedFrameFiresAtItsInstantNotWhenItIsPopped) {
     ASSERT_TRUE(t.serviceTxQueue(kTarget - lead));
 
     ASSERT_EQ(lorahal::rec().tx_us.size(), (size_t) 1);
-    EXPECT_EQ(lorahal::rec().tx_us[0], kTarget)
+    EXPECT_EQ(lorahal::rec().tx_us[0], kTarget - (int64_t) esphome::lora_tracker::kRadioStartUs)
         << "the frame must leave at the instant it was placed for, not at the "
            "instant the scheduler happened to release it";
 }
@@ -712,7 +712,7 @@ TEST(RealTrackerTx, APlacedBurstPlacesEveryCopyOnItsOwnStride) {
 
     ASSERT_EQ(lorahal::rec().tx_us.size(), (size_t) 4);
     for (size_t k = 0; k < 4; ++k)
-        EXPECT_EQ(lorahal::rec().tx_us[k], kFirst + (int64_t) k * (int64_t) kStride * 1000)
+        EXPECT_EQ(lorahal::rec().tx_us[k], kFirst + (int64_t) k * (int64_t) kStride * 1000 - (int64_t) esphome::lora_tracker::kRadioStartUs)
             << "copy " << k << " must leave at copy 0 + " << k << " strides — the "
                "arithmetic every node uses to recover copy 0";
 }
@@ -768,7 +768,7 @@ TEST(RealTrackerTx, EveryCopyDeclaresTheInstantItActuallyLeft) {
         ASSERT_NE(m, nullptr);
         ASSERT_TRUE((bool) m->header->firestamped) << "copy " << k;
         EXPECT_EQ(declaredT0(t, *m->header),
-                  lorahal::rec().tx_us[k] + (int64_t) loratiming::kDownlinkPreambleToT0Us)
+                  lorahal::rec().tx_us[k] + (int64_t) esphome::lora_tracker::kRadioStartUs + (int64_t) loratiming::kDownlinkPreambleToT0Us)
             << "copy " << k << " must declare the T0 it actually went out with";
         EXPECT_LT(m->header->fireoffsetus, (uint32_t) timedgrid::kRoundUs);
         freeView(m);
@@ -797,7 +797,7 @@ TEST(RealTrackerTx, APlacedFrameThatMissedItsMarkDeclaresWhenItReallyLeft) {
     ASSERT_NE(m, nullptr);
     ASSERT_TRUE((bool) m->header->firestamped);
     const int64_t declared = declaredT0(t, *m->header);
-    EXPECT_EQ(declared, lorahal::rec().tx_us[0] + (int64_t) loratiming::kDownlinkPreambleToT0Us);
+    EXPECT_EQ(declared, lorahal::rec().tx_us[0] + (int64_t) esphome::lora_tracker::kRadioStartUs + (int64_t) loratiming::kDownlinkPreambleToT0Us);
     EXPECT_GT(declared, kMark + 320'000) << "the instant it left, not the mark it was placed on";
     freeView(m);
 }
@@ -1386,7 +1386,7 @@ TEST(RealTrackerBeacon, ABeaconIsQueuedOnceAndPlacedOnItsOwnMark) {
 
     ASSERT_EQ(lorahal::rec().tx_us.size(), (size_t) 1)
         << "one broadcast, on one mark — a burst is the opposite construction";
-    EXPECT_EQ(lorahal::rec().tx_us[0], fire)
+    EXPECT_EQ(lorahal::rec().tx_us[0], fire - (int64_t) esphome::lora_tracker::kRadioStartUs)
         << "a beacon that slips its mark is a beacon nobody is listening for";
 
     const auto &bytes = lorahal::rec().packets.at(0);
@@ -2268,7 +2268,7 @@ TEST(RealTracker, TxDoneGivesTheRadiosStartAndTheSoftwaresLateness) {
     ASSERT_EQ(t.txRadioStat().n, 1u);
     EXPECT_NEAR(t.txRadioStat().mean_us(), 180, 30);
     ASSERT_EQ(t.txLateStat().n, 1u);
-    EXPECT_NEAR(t.txLateStat().mean_us(), 0, 30);
+    EXPECT_NEAR(t.txLateStat().mean_us(), -(int64_t) esphome::lora_tracker::kRadioStartUs, 30);
     EXPECT_EQ(lorahal::rec().dio0_mode, 0x0 /* LORA_IRQ_DIO0_RXDONE */)
         << "left on TXDONE, the next frame received raises no interrupt";
 }
@@ -2325,7 +2325,7 @@ static size_t occurrences(const std::string &s, const std::string &what) {
 
 TEST(RealTrackerBeacon, TheLogSaysOnceWhenTheBeaconReallyWentOnAir) {
     const std::string out = beaconReport(0, 400);
-    EXPECT_NE(out.find("beacon round 0 on air +400 us after its mark (TX write +0 us, radio start 400 us)"),
+    EXPECT_NE(out.find("beacon round 0 on air -40 us after its mark (TX write -440 us, radio start 400 us)"),
               std::string::npos) << out;
     EXPECT_EQ(occurrences(out, "beacon round 0 "), 1u) << out;
 }
@@ -2386,14 +2386,14 @@ static std::string stampedReport(const std::vector<int64_t> &radio_us, bool fire
 TEST(RealTrackerStamped, TheLogSaysOnceHowFarFromTheirStampsTheCopiesWentOnAir) {
     const std::string out = stampedReport({400, 700, 500});
     EXPECT_NE(out.find("stamped frame fcnt 42 to 18"), std::string::npos) << out;
-    EXPECT_NE(out.find("3 of 3 copies timed, on air +400..+700 us after their stamps (first copy +400), "
-                       "latest TX write +0 us"), std::string::npos) << out;
+    EXPECT_NE(out.find("3 of 3 copies timed, on air -40..+260 us after their stamps (first copy -40), "
+                       "latest TX write -440 us"), std::string::npos) << out;
     EXPECT_EQ(occurrences(out, "stamped frame"), 1u) << out;
 }
 
 TEST(RealTrackerStamped, WithoutATxDoneOnlyTheWriteIsReported) {
     const std::string out = stampedReport({});
-    EXPECT_NE(out.find("0 of 3 copies timed, latest TX write +0 us"), std::string::npos) << out;
+    EXPECT_NE(out.find("0 of 3 copies timed, latest TX write -440 us"), std::string::npos) << out;
 }
 
 TEST(RealTrackerStamped, AnUnstampedFrameIsNotReported) {
@@ -2432,10 +2432,27 @@ TEST(RealTrackerLate, AWriteThatMissedItsInstantSaysSoOnce) {
     EXPECT_EQ(occurrences(out, "late transmit"), 1u) << out;
 }
 
+// A burst released late keeps its geometry from when copy 0 goes ON AIR, not from its write:
+// the node backs every copy's arrival out to copy 0 with the stride.
+TEST(RealTrackerStamped, ALateBurstKeepsItsStrideFromCopyZeroOnAir) {
+    lorahal::rec().reset();
+    proto_sim_timer_reset();
+    proto_sim_timer_set_now_us(3'000'000);
+    g_seal = SealLog{};
+    LORATracker t;
+    t.startGrid();
+    auto f = encryptedFrame();
+    t.sendPacketBurst(f.data(), f.size(), /*copies=*/3, /*stride_ms=*/40, /*not_before_us=*/2'500'000, false,
+                      &fakeSealer, kBinding, true);
+    ASSERT_EQ(lorahal::rec().tx_us.size(), 3u);
+    for (size_t k = 1; k < 3; ++k)
+        EXPECT_EQ(lorahal::rec().tx_us[k] - lorahal::rec().tx_us[0], (int64_t) k * 40000) << "copy " << k;
+}
+
 TEST(RealTrackerLate, AnOnTimeWriteWithALateTxDoneShowsWhereTheTimeWent) {
-    const std::string out = lateReport(2000, 2700);
+    const std::string out = lateReport(2000, 2700 + esphome::lora_tracker::kRadioStartUs);
     const int64_t air = (int64_t) loratiming::downlinkTimeOnAirUs(24);
-    EXPECT_NE(out.find("+2700 us after its instant: ready -2000, TX write +0, "), std::string::npos) << out;
+    EXPECT_NE(out.find("+2700 us after its instant: ready -2000, TX write -440, "), std::string::npos) << out;
     // The fake radio's air time passes inside the write.
     EXPECT_NE(out.find("write done +" + std::to_string(air + 2700) + ", TxDone polled +2800, "
                        "interrupt +2700 us"), std::string::npos) << out;
@@ -2444,6 +2461,19 @@ TEST(RealTrackerLate, AnOnTimeWriteWithALateTxDoneShowsWhereTheTimeWent) {
 TEST(RealTrackerLate, AFrameOnTimeOrWithoutAnInstantIsNotReported) {
     EXPECT_EQ(lateReport(2000, 550).find("late transmit"), std::string::npos);
     EXPECT_EQ(lateReport(2000, 2700, /*placed=*/false).find("late transmit"), std::string::npos);
+}
+
+// The radio starts about 440 us after the TX write (measured 200..600 on the hub), and the node
+// takes a frame's arrival as its instant: a placed frame is written that much ahead.
+TEST(RealTracker, APlacedFrameIsWrittenOneRadioStartAheadOfItsInstant) {
+    lorahal::rec().reset();
+    proto_sim_timer_set_now_us(1'000'000);
+    LORATracker t;
+    uint8_t frame[24] = {0};
+    t.preparePacket(frame, sizeof(frame));
+    t.firePacket(1'010'000);
+    ASSERT_EQ(lorahal::rec().tx_us.size(), 1u);
+    EXPECT_EQ(lorahal::rec().tx_us[0], 1'010'000 - (int64_t) esphome::lora_tracker::kRadioStartUs);
 }
 
 TEST(RealTracker, TheSendTaskOutranksTheMainLoopUntilTheTxWrite) {

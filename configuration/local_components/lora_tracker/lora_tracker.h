@@ -136,6 +136,10 @@ namespace esphome
     // The send task outside its fire window (spawn_send_task, firePacket).
     static constexpr unsigned kTxTaskPriority = 1;
 
+    // TX write to first symbol on air: medians 313..514 us over three captures of 2026-12-29
+    // (min 200). A placed frame is written this much before its instant.
+    static constexpr int32_t kRadioStartUs = 440;
+
     class LORATracker : public Component
     {
     public:

@@ -1188,7 +1188,7 @@ namespace esphome
         {
           xLastWakeTime = xTaskGetTickCount();
           if (late)
-            base_us = (this->last_fire_us_ >= burst_start_us) ? this->last_fire_us_
+            base_us = (this->last_fire_us_ >= burst_start_us) ? this->last_fire_us_ + kRadioStartUs
                                                               : esp_timer_get_time();
         }
 
@@ -1749,10 +1749,11 @@ namespace esphome
         // an uncapped spin here holds the mutex — and so blocks the main
         // ESPHome loop, which takes it in checkReception() — until the task
         // watchdog fires, with nothing logged to say why.
+        const int64_t write_at = not_before_us - kRadioStartUs;
         const int64_t deadline =
-            std::min(not_before_us,
+            std::min(write_at,
                      esp_timer_get_time() + (int64_t) kMaxFireBusyWaitUs);
-        if (deadline < not_before_us)
+        if (deadline < write_at)
         {
           ESP_LOGW(TAG, "firePacket asked to wait %lld us, capping at %d",
                    (long long) (not_before_us - esp_timer_get_time()),
