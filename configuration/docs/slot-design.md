@@ -296,9 +296,39 @@ Node radio start 236 to 419 us, software late 1 to 3 us. That beacon read +910 u
 although the hub had been seeing node 2 within 0.16 ms; the loop moved the anchor by half. Why it
 read so far off is not known (a late hub transmission of the unstamped beacon would do it).
 
-**Hub beacon log (built and compiled 2026-12-28, not flashed).** After each beacon the hub logs
+**Hub beacon log (on the hub since 2026-12-28, `60ae320`).** After each beacon the hub logs
 `beacon round N on air +X us after its mark (TX write +Y us, radio start Z us)`, or the write
 lateness alone when no TxDone timed it. To compare with the node's `us off our beacon mark`.
+
+**Hub beacon log on hardware** (flashed OTA, `logs/20261228_220908_beaconair`, 8 beacons): on air
++0.32 to +0.58 ms after the mark, TX write 1 to 10 us, the rest radio start. No late beacon, so
+beacon timing did not cause the node readings of this run: -1.21 ms at the first beacon after the
+hub restart, -0.19 to +0.63 ms after it. The first one cost 0.48 ppm of rate, won back over about
+six beacons.
+
+**Where that -1.21 ms came from** (looked into 2026-12-29, logs only). The node's anchor was about
+1.25 ms late from the GridSync on (mode test a minute later: p50 -1.25 ms, 37 frames), and nothing
+moved it until the beacon. An earlier note here spoke of a 2.4 ms shift: wrong. The -1.07 ms
+uplink it rested on was a deferred reply, not sent on a slot.
+- The anchor comes from the one GridSync frame. Single frames scatter: against the true anchor
+  the burst frames that followed were off by -0.6 to +3.3 ms (one by -2.2 ms, below). Which end
+  causes that is not known; the hub logs no per-frame transmit time except for beacons.
+- The first beacon after a GridSync is in tracking and also teaches the rate, so an anchor error
+  is partly read as rate error (here -0.48 ppm).
+- Wake correction: 90 of 96 corrected stamps ran 460 to 520 us after the wake; five ran at 109 to
+  351 us. The one of those with a phase sample (351 us) read -3.46 ms, which without the 2.35 ms
+  correction is -1.11 ms, in line with the anchor. Probably those edges are not delayed ones. One
+  sample, and why they differ is not understood.
+
+Changes made on the PC on 2026-12-29 (suites 2061 and 34 pass, both firmwares build, nothing flashed):
+the wake correction applies only to stamps 440 to 560 us after a wake; with a measured rate, the first
+beacon after a new time sync corrects the offset whole, leaves the rate alone and moves the earlier
+phase samples with the anchor (acquisition is unchanged); the hub logs, per stamped burst, how far from
+their stamps the copies went on air ("stamped frame fcnt ..."). Time source audit: RxDone and TxDone are
+stamped on both ends in the DIO0 interrupt from esp_timer (node: plus the crystal offset), and transmit
+instants are busy-waited on the same clock. Tick counts stored in frame buffers are never used in a
+calculation. The hub's poll fallback for a frame without an edge is esp_timer too but only good to half
+the poll gap; unplaced burst copies are paced by 1 ms ticks, each stamped with its real fire instant.
 
 **Still to check:** uplink placement as the hub sees it over a longer run with moves (this run
 gave only two in-slot samples, +0.13 and +0.90 ms).

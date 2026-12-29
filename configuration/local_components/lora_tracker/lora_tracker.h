@@ -611,6 +611,26 @@ namespace esphome
       int32_t            beacon_radio_us_{0};
       bool               beacon_timed_{false};
       std::atomic<bool>  beacon_report_due_{false};
+      // The last copy's TxDone measurement, and how the stamped copies of one
+      // burst went out against their stamps. The send task fills stamped_acc_
+      // and hands it to loop() through stamped_rep_ when loop() has taken the
+      // previous one; otherwise the newer burst goes unreported.
+      struct StampedBurst
+      {
+        uint32_t fcnt{0};
+        uint8_t  dst{0}, port{0};
+        uint16_t len{0};
+        uint16_t copies{0}, timed{0};
+        int32_t  first_us{0}, min_us{0}, max_us{0};
+        int32_t  write_max_us{0};
+      };
+      bool               last_tx_timed_{false};
+      int32_t            last_tx_radio_us_{0};
+      StampedBurst       stamped_acc_{};
+      StampedBurst       stamped_rep_{};
+      std::atomic<bool>  stamped_report_due_{false};
+      void noteStampedCopy_(const mac0::WireBurstFrame &frame, int64_t stamp_at_us);
+      void publishStampedBurst_();
       void drainTxAccuracyReport_();
       static constexpr UBaseType_t kFirePriority = 4;   // below the RX task (5)
       uint32_t tx_stamp_misses_{0};
@@ -707,6 +727,9 @@ namespace esphome
     public:
       // Logs, once, when the last beacon really went on air. Called from loop().
       void reportBeaconOnAir();
+      // Logs, once, how far from their stamps the last stamped frame's copies
+      // went on air: a node takes its anchor from the stamp. Called from loop().
+      void reportStampedOnAir();
       const txaccuracy::Stat &txLateStat() const { return tx_acc_late_; }
       const txaccuracy::Stat &txRadioStat() const { return tx_acc_radio_; }
       // Test seam: the DIO0 edge, as the ISR would report it.

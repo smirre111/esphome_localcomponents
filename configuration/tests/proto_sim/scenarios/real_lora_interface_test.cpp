@@ -1046,9 +1046,12 @@ TEST(MotorPower, AMoveHoldsSleepOffAndTheApbClockAtFull) {
 }
 
 TEST(WakeStamp, OnlyTheEdgeThatWokeTheNodeIsMovedBack) {
-    EXPECT_EQ(wakestamp::correct(100000, 0), 100000 - 2350);
-    EXPECT_EQ(wakestamp::correct(100000, wakestamp::kJustWokeUs), 100000 - 2350);
-    EXPECT_EQ(wakestamp::correct(100000, wakestamp::kJustWokeUs + 1), 100000) << "the node was already up";
+    EXPECT_EQ(wakestamp::correct(100000, wakestamp::kWakeIsrMinUs), 100000 - 2350);
+    EXPECT_EQ(wakestamp::correct(100000, 490), 100000 - 2350);
+    EXPECT_EQ(wakestamp::correct(100000, wakestamp::kWakeIsrMaxUs), 100000 - 2350);
+    EXPECT_EQ(wakestamp::correct(100000, 351), 100000) << "too soon after the wake to be the delayed edge";
+    EXPECT_EQ(wakestamp::correct(100000, wakestamp::kWakeIsrMinUs - 1), 100000);
+    EXPECT_EQ(wakestamp::correct(100000, wakestamp::kWakeIsrMaxUs + 1), 100000) << "the node was already up";
     EXPECT_EQ(wakestamp::correct(100000, INT64_MAX), 100000) << "it never slept";
     EXPECT_EQ(wakestamp::correct(100000, -1), 100000);
 }

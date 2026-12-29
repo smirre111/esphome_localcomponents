@@ -222,6 +222,7 @@ namespace esphome
       this->drainTxAnomalyReport_();
       this->drainTxAccuracyReport_();
       this->reportBeaconOnAir();
+      this->reportStampedOnAir();
       this->drainTrace_();
       this->logStackWatermarks_();
       esphome::delay(10);
@@ -1151,6 +1152,7 @@ namespace esphome
       spec.on_mark      = on_mark_eff;
       spec.sealer       = sealer;
       spec.seal_binding = &seal_binding;
+      this->stamped_acc_ = StampedBurst{};
       for (int cnt = 0; cnt < burstCopies; cnt++)
       {
         // A newer command for this key arrived while the burst was on the air (the hub no
@@ -1189,6 +1191,7 @@ namespace esphome
         if (cnt + 1 < burstCopies)
           this->rxGap_(not_before_us <= 0, &xLastWakeTime, xFrequency);
       }
+      this->publishStampedBurst_();
     }
 
     // A placed frame that reaches the radio after its mark is no longer ON it.
@@ -1313,7 +1316,10 @@ namespace esphome
         return;
       }
       frame.packInto(this->copy_buf_);
+      this->last_tx_timed_ = false;
       this->sendPacketAt(this->copy_buf_, clen, (stamp_at_us != 0) ? stamp_at_us : copy_at_us);
+      if (stamp_at_us != 0)
+        this->noteStampedCopy_(frame, stamp_at_us);
       // The stamp check below compares against the stamp, which is moved
       // later when the frame was released late — so a mark that left 20 ms
       // after its instant, honestly stamped, was invisible. A Mode B node
@@ -1371,6 +1377,8 @@ namespace esphome
         this->beacon_timed_    = timed;
         this->beacon_report_due_.store(true, std::memory_order_release);
       }
+      this->last_tx_timed_    = timed;
+      this->last_tx_radio_us_ = sample.radio_us;
       if (!timed)
         return;
       this->tx_acc_radio_.add(sample.radio_us);
@@ -1391,6 +1399,55 @@ namespace esphome
       else
         ESP_LOGI(TAG, "beacon round %u: TX write %+d us after its mark, no TxDone to time the radio",
                  (unsigned) this->beacon_fire_round_, (int) this->beacon_late_us_);
+    }
+
+    // Send task: one stamped copy that has just gone out.
+    void LORATracker::noteStampedCopy_(const mac0::WireBurstFrame &frame, int64_t stamp_at_us)
+    {
+      StampedBurst &b = this->stamped_acc_;
+      const int32_t write_us = (int32_t) (this->last_fire_us_ - stamp_at_us);
+      if (b.copies == 0 || write_us > b.write_max_us)
+        b.write_max_us = write_us;
+      b.fcnt = frame.fcnt();
+      b.dst  = frame.dst();
+      b.port = frame.port();
+      b.len  = (uint16_t) frame.packedSize();
+      b.copies++;
+      if (!this->last_tx_timed_)
+        return;
+      const int32_t on_air_us = write_us + this->last_tx_radio_us_;
+      if (b.timed == 0)
+        b.first_us = b.min_us = b.max_us = on_air_us;
+      else if (on_air_us < b.min_us)
+        b.min_us = on_air_us;
+      else if (on_air_us > b.max_us)
+        b.max_us = on_air_us;
+      b.timed++;
+    }
+
+    void LORATracker::publishStampedBurst_()
+    {
+      if (this->stamped_acc_.copies == 0 || this->stamped_report_due_.load(std::memory_order_acquire))
+        return;
+      this->stamped_rep_ = this->stamped_acc_;
+      this->stamped_report_due_.store(true, std::memory_order_release);
+    }
+
+    void LORATracker::reportStampedOnAir()
+    {
+      if (!this->stamped_report_due_.load(std::memory_order_acquire))
+        return;
+      const StampedBurst b = this->stamped_rep_;
+      this->stamped_report_due_.store(false, std::memory_order_release);
+      if (b.timed == 0)
+        ESP_LOGI(TAG, "stamped frame fcnt %u to %u port %u (%u B): 0 of %u copies timed, latest TX write %+d us",
+                 (unsigned) b.fcnt, (unsigned) b.dst, (unsigned) b.port, (unsigned) b.len, (unsigned) b.copies,
+                 (int) b.write_max_us);
+      else
+        ESP_LOGI(TAG, "stamped frame fcnt %u to %u port %u (%u B): %u of %u copies timed, on air %+d..%+d us "
+                      "after their stamps (first copy %+d), latest TX write %+d us",
+                 (unsigned) b.fcnt, (unsigned) b.dst, (unsigned) b.port, (unsigned) b.len, (unsigned) b.timed,
+                 (unsigned) b.copies, (int) b.min_us, (int) b.max_us, (int) b.first_us, (int) b.write_max_us);
     }
 
     void LORATracker::drainTxAccuracyReport_()

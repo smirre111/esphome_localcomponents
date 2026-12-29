@@ -3287,7 +3287,9 @@ std::vector<uint8_t> build_grid_sync(bool enable, uint32_t slot, uint32_t msgid,
                                      // unchanged. Overridden only to build the
                                      // BROADCAST frame finding 13 turns on:
                                      // GridBeacon and GridDemote go to 0xFF.
-                                     uint32_t dest_address = kNodeAddr) {
+                                     uint32_t dest_address = kNodeAddr,
+                                     // Non-zero: the frame is fire-stamped with this hub round.
+                                     uint32_t stamp_round = 0) {
     DlHdr hdr;
     hdr.destaddress   = dest_address;
     hdr.destsubnet    = kSubnet;
@@ -3296,6 +3298,11 @@ std::vector<uint8_t> build_grid_sync(bool enable, uint32_t slot, uint32_t msgid,
     hdr.burstindex    = burst_index;
     hdr.burstcount    = 17;
     hdr.onmark        = true;   // the hub places a GridSync on the node's mark
+    if (stamp_round != 0) {
+        hdr.firestamped  = true;
+        hdr.fireround    = stamp_round;
+        hdr.fireoffsetus = 0;
+    }
 
     GridSync gs = GRID_SYNC__INIT;
     gs.enable            = enable;
@@ -9379,6 +9386,33 @@ TEST_F(RealNodeFixture, AnAnchorTakenOnAnUnsettledClockIsReplacedWhole) {
     disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
     nodeclock::setSettledForTest(true);
     EXPECT_NEAR(beaconLate(disp, 699, 3, 1500), 1500, 2);
+}
+
+TEST_F(RealNodeFixture, TheFirstBeaconAfterANewTimeSyncCorrectsTheOffsetAndNotTheRate) {
+    useSession();
+    settleOnTwoBeacons(disp);
+    // Stamped, as the hub sends it: the node has a rate span from this frame on.
+    auto gs = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/950, timedgrid::kSlotCount,
+                              timedgrid::kSlotPitchUs, 0, kNodeAddr, /*stamp_round=*/466);
+    disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
+    EXPECT_NEAR(beaconLate(disp, 699, 3, 1200), 1200, 2) << "the anchor rested on one frame";
+    EXPECT_EQ(disp.clockRatePpbForTest(), 0) << "that frame's error is not clock drift";
+    EXPECT_NEAR(beaconLate(disp, 932, 4, 500), 250, 2) << "from then on it tracks again";
+    EXPECT_NEAR(disp.clockRatePpbForTest(), 1430 / 8, 3);
+}
+
+TEST_F(RealNodeFixture, TheSamplesMoveWithTheAnchorTheFirstBeaconCorrects) {
+    useSession();
+    settleOnTwoBeacons(disp);
+    auto gs = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/950);
+    disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
+    auto f = pack_stamped_sysop(951, 600, 463'000);
+    const int64_t rx = gridstate::t0ForHubInstantUs(disp.gridState(), 600, 463'000) + 1200
+                     + (int64_t) loratiming::t0ToRxDoneUs((uint32_t) f.size());
+    disp.onReceiveNew(f.data(), static_cast<int>(f.size()), rx);
+    ASSERT_EQ(disp.phaseStats().n, 1u);
+    beaconLate(disp, 699, 3, 1200);
+    EXPECT_NEAR(disp.phaseStats().min_us, 0, 5) << "the earlier sample is on the corrected anchor";
 }
 
 TEST(TrackLoop, AConstantRateErrorIsTakenUpOverSeveralBeacons) {

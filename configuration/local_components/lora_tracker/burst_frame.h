@@ -57,6 +57,9 @@ public:
     // An authenticated frame: every copy needs its own tag (seal()).
     bool encrypted() const { return this->ok_ && this->hdr_.auth() != macwire::Auth::None; }
     uint32_t fcnt() const { return this->ok_ ? this->hdr_.fcnt : 0u; }
+    // For the send log: who the frame is for and on which port.
+    uint8_t dst() const { return this->ok_ ? this->hdr_.dst : 0u; }
+    uint8_t port() const { return this->ok_ ? this->hdr_.port : 0u; }
 
     void setBurst(int count, bool on_mark)
     {

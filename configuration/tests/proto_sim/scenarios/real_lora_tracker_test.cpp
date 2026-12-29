@@ -2325,6 +2325,51 @@ TEST(RealTrackerBeacon, AnotherFrameIsNotReportedAsABeacon) {
     EXPECT_EQ(out.find("beacon round"), std::string::npos) << out;
 }
 
+// Sends a burst from a tracker on a grid; copy k's TxDone follows `radio_us[k]`
+// + its air time after the write (an empty list: no edge). Returns what two
+// report passes logged.
+static std::string stampedReport(const std::vector<int64_t> &radio_us, bool fire_stamp = true) {
+    lorahal::rec().reset();
+    proto_sim_timer_reset();
+    proto_sim_timer_set_now_us(3'000'000);
+    g_seal = SealLog{};
+    LORATracker t;
+    t.startGrid();
+    size_t copy = 0;
+    if (!radio_us.empty())
+        lorahal::rec().on_tx = [&](size_t) {
+            const uint32_t len = (uint32_t) lorahal::rec().packets.back().size();
+            proto_sim_timer_advance_us((int64_t) loratiming::downlinkTimeOnAirUs(len) + radio_us.at(copy++));
+            t.noteDio0EdgeForTest(esp_timer_get_time());
+        };
+    auto f = encryptedFrame();
+    testing::internal::CaptureStderr();
+    t.sendPacketBurst(f.data(), f.size(), /*copies=*/3, /*stride_ms=*/40, 0, false,
+                      &fakeSealer, kBinding, fire_stamp);
+    t.reportStampedOnAir();
+    t.reportStampedOnAir();
+    const std::string out = testing::internal::GetCapturedStderr();
+    lorahal::rec().on_tx = nullptr;
+    return out;
+}
+
+TEST(RealTrackerStamped, TheLogSaysOnceHowFarFromTheirStampsTheCopiesWentOnAir) {
+    const std::string out = stampedReport({400, 700, 500});
+    EXPECT_NE(out.find("stamped frame fcnt 42 to 18"), std::string::npos) << out;
+    EXPECT_NE(out.find("3 of 3 copies timed, on air +400..+700 us after their stamps (first copy +400), "
+                       "latest TX write +0 us"), std::string::npos) << out;
+    EXPECT_EQ(occurrences(out, "stamped frame"), 1u) << out;
+}
+
+TEST(RealTrackerStamped, WithoutATxDoneOnlyTheWriteIsReported) {
+    const std::string out = stampedReport({});
+    EXPECT_NE(out.find("0 of 3 copies timed, latest TX write +0 us"), std::string::npos) << out;
+}
+
+TEST(RealTrackerStamped, AnUnstampedFrameIsNotReported) {
+    EXPECT_EQ(stampedReport({400, 400, 400}, false).find("stamped frame"), std::string::npos);
+}
+
 TEST(RealTracker, TheSendTaskOutranksTheMainLoopUntilTheTxWrite) {
     lorahal::rec().reset();
     LORATracker t;
