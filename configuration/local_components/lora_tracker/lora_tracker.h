@@ -133,6 +133,9 @@ namespace esphome
     class LORAClient;
 
 
+    // The send task outside its fire window (spawn_send_task, firePacket).
+    static constexpr unsigned kTxTaskPriority = 1;
+
     class LORATracker : public Component
     {
     public:
@@ -646,7 +649,16 @@ namespace esphome
       std::atomic<bool>  late_tx_due_{false};
       void noteLateTx_(int64_t target_us, int64_t written_us);
       void drainTxAccuracyReport_();
-      static constexpr UBaseType_t kFirePriority = 4;   // below the RX task (5)
+      // Both above lwIP (18), which may run on either core. WiFi (23) and esp_timer
+      // (22) are higher but on core 0; the radio tasks are on core 1 with the main
+      // loop (1). The send task keeps its low priority outside the fire window,
+      // because it spins while a frame is on the air; the receive task therefore must
+      // not wait on radio_mutex_ meanwhile (tx_holds_radio_), or it lends it 20.
+      static constexpr UBaseType_t kRxTaskPriority = 20;
+      static constexpr UBaseType_t kFirePriority   = 19;
+      static_assert(kFirePriority > 18, "above lwIP");
+      static_assert(kRxTaskPriority > kFirePriority, "reception preempts a send that is waiting");
+      std::atomic<bool> tx_holds_radio_{false};
       uint32_t tx_stamp_misses_{0};
       // H-1 (mac-separation-implementation-plan.md's hardware acceptance
       // gates): per-copy tag-write latency (stamp -> tag written, i.e. the

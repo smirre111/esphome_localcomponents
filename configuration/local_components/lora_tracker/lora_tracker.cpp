@@ -108,7 +108,7 @@ namespace esphome
                                                "sendTaskDispatcher", // A name just for humans
                                                4096,                 // This stack size can be checked & adjusted by reading the Stack Highwater
                                                NULL,
-                                               1, // Priority, with 3 (configMAX_PRIORITIES - 1) being the highest, and 0 being the lowest.
+                                               kTxTaskPriority, // raised only around the fire instant
                                                &g_send_task_handle,
                                                1); // Pin task to core 1
       if (ret != pdPASS)
@@ -295,7 +295,7 @@ namespace esphome
 
     void LORATracker::spawnRxTask_()
     {
-      const BaseType_t ret = xTaskCreatePinnedToCore(rxTaskEntry_, "lora_rx", 6144, this, 5, &this->rx_task_, 1);
+      const BaseType_t ret = xTaskCreatePinnedToCore(rxTaskEntry_, "lora_rx", 6144, this, kRxTaskPriority, &this->rx_task_, 1);
       if (ret != pdPASS)
       {
         ESP_LOGE(TAG, "Failed to create the RX task; polling from the main loop only");
@@ -351,6 +351,11 @@ namespace esphome
       this->have_poll_baseline_  = true;
       if (gap_us > 0 && (uint32_t) gap_us > this->worst_poll_gap_us_)
         this->worst_poll_gap_us_ = (uint32_t) gap_us;
+
+      // A copy is prepared or on the air: nothing to receive, and waiting for the mutex
+      // would raise the send task to this task's priority while it spins for TxDone.
+      if (this->tx_holds_radio_.load())
+        return;
 
       if (this->radio_mutex_ != nullptr)
         xSemaphoreTake(this->radio_mutex_, portMAX_DELAY);
@@ -1656,6 +1661,7 @@ namespace esphome
         this->abortPreparedPacket();
       }
 
+      this->tx_holds_radio_.store(true);
       if (this->radio_mutex_ != nullptr)
         xSemaphoreTake(this->radio_mutex_, portMAX_DELAY);
       this->trace_('P');   // the radio leaves RX here, 15 ms (kPrepareLeadUs) before its copy fires
@@ -1708,6 +1714,7 @@ namespace esphome
       lora_setPreambleLength(loratiming::kUplinkPreambleSymbols);
       lora_receive(0);
       this->tx_prepared_ = false;
+      this->tx_holds_radio_.store(false);
 
       if (this->radio_mutex_ != nullptr)
         xSemaphoreGive(this->radio_mutex_);
@@ -1723,7 +1730,7 @@ namespace esphome
 
       // Above the main loop, which shares this core, until the TX write is done:
       // otherwise the tick can hand it the core just before the instant.
-      const UBaseType_t priority = uxTaskPriorityGet(nullptr);
+      // Given back as a constant: uxTaskPriorityGet() would report an inherited priority.
       vTaskPrioritySet(nullptr, kFirePriority);
 
       // Hold to the requested instant. A busy wait, deliberately: the whole
@@ -1762,7 +1769,7 @@ namespace esphome
       this->last_fire_us_ = esp_timer_get_time();   // checked against the stamp
       lora_tx();   // THE fire instant
       const int64_t written_us = esp_timer_get_time();
-      vTaskPrioritySet(nullptr, priority);
+      vTaskPrioritySet(nullptr, kTxTaskPriority);
       this->trace_('T', 0, 0, 0, this->last_fire_us_);
 
       const int ok = lora_waitTxDone();
@@ -1778,6 +1785,7 @@ namespace esphome
 
       lora_setPreambleLength(loratiming::kUplinkPreambleSymbols);
       this->tx_prepared_ = false;
+      this->tx_holds_radio_.store(false);
 
       if (this->radio_mutex_ != nullptr)
         xSemaphoreGive(this->radio_mutex_);

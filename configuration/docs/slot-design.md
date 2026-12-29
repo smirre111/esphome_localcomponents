@@ -409,3 +409,6 @@ timing is met.
 - Is 4 slots per node, 7 nodes, enough for the planned installation?
 - Are periodic status reports during a move needed at all?
 - How should a node report that it keeps missing its slot, so it shows in Home Assistant?
+
+**Task priorities (2026-12-29, after the late-transmit log).** Hub: the send task runs at 19 from `firePacket` to the TX write and the receive task at 20, both above lwIP (18, unpinned). Outside that window the send task stays at 1, because it busy-waits for TxDone. While a copy is prepared or on the air the receive task does not ask for `radio_mutex_` (`tx_holds_radio_`): the mutex inherits priority, so waiting would raise the spinning send task to 20. For the same reason the priority is given back as a constant, not as `uxTaskPriorityGet()` returned it. Node: an aimed uplink runs at 8 from the wait to the TX write. ESPHome's loop task is fixed to core 1, so the radio tasks stay there; core 0 has WiFi (23) and esp_timer (22).
+Still open from the review: polling SPI transfers for register access, waiting for TxDone on DIO0 instead of busy-polling, and calibrating out the radio start delay.

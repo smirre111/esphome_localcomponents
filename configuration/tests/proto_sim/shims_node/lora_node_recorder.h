@@ -96,6 +96,7 @@ struct Recorder {
     // test uses this to deliver the end exactly there, which is the interleaving
     // the DIO1 task really gets when spi_device_transmit blocks the DIO0 task.
     std::function<void()> on_parse_packet;
+    std::function<void()> on_tx;   // called at the fire instant
 
     void reset() { *this = Recorder{}; }
 
@@ -109,6 +110,7 @@ struct Recorder {
             tx_us.push_back(esp_timer_get_time());
             last_tx_done_us = esp_timer_get_time();
             staging.clear();
+            if (on_tx) on_tx();
         }
     }
 

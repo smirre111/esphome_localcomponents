@@ -280,6 +280,36 @@ struct RxProbe : LORATracker {
 std::vector<uint8_t> frameOf(size_t n) { return std::vector<uint8_t>(n, 0x5A); }
 }  // namespace
 
+// radio_mutex_ is a FreeRTOS mutex: a receive task that waits for it lends the send task its
+// priority for as long as the frame is on the air. So while a copy is prepared or on the air the
+// receive task does not ask for the radio; there is nothing to receive.
+TEST(RealTrackerRx, TheReceiveTaskStaysOffTheRadioWhileACopyIsPreparedOrOnTheAir) {
+    lorahal::rec().reset();
+    RxProbe t;
+    uint8_t frame[24] = {0};
+    t.preparePacket(frame, sizeof(frame));
+    size_t before = lorahal::rec().calls.size();
+    t.look();
+    EXPECT_EQ(lorahal::rec().calls.size(), before) << "prepared";
+    size_t on_air = 99;
+    lorahal::rec().on_tx = [&](size_t) {
+        const size_t n = lorahal::rec().calls.size();
+        t.look();
+        on_air = lorahal::rec().calls.size() - n;
+    };
+    t.firePacket(0);
+    EXPECT_EQ(on_air, 0u) << "on the air";
+    before = lorahal::rec().calls.size();
+    t.look();
+    EXPECT_GT(lorahal::rec().calls.size(), before) << "after the send";
+    lorahal::rec().on_tx = nullptr;
+    t.preparePacket(frame, sizeof(frame));
+    t.abortPreparedPacket();
+    before = lorahal::rec().calls.size();
+    t.look();
+    EXPECT_GT(lorahal::rec().calls.size(), before) << "after an abandoned copy";
+}
+
 TEST(RealTrackerRx, NoPacketLeavesTheTimestampUnset) {
     lorahal::rec().reset();
     proto_sim_timer_set_now_us(1'000'000);
@@ -2424,6 +2454,11 @@ TEST(RealTracker, TheSendTaskOutranksTheMainLoopUntilTheTxWrite) {
     UBaseType_t at_fire = 0;
     lorahal::rec().on_tx = [&at_fire](size_t) { at_fire = proto_sim_task_priority; };
     t.sendPacketBytes(frame, sizeof(frame));
-    EXPECT_GT(at_fire, 1u);
+    EXPECT_GT(at_fire, 18u) << "lwIP runs at 18 on either core and must not delay the TX write";
+    EXPECT_EQ(proto_sim_task_priority, 1u);
+    // uxTaskPriorityGet() reports a priority inherited through the radio mutex. Restoring what it
+    // returned would make the loan permanent.
+    proto_sim_task_priority = 20;
+    t.sendPacketBytes(frame, sizeof(frame));
     EXPECT_EQ(proto_sim_task_priority, 1u);
 }

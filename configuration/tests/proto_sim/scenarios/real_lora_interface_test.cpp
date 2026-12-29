@@ -976,6 +976,35 @@ TEST_F(Iface, AnAimedUplinkFiresAtItsInstantNotWhenTheCheckFinishes) {
     EXPECT_GE(done, mac.aimed_at + (int64_t) chansense::kAimedCheckUs);
 }
 
+// The task that waits for the instant must not share the core with its equals: at a
+// 10 ms tick one time slice is most of the guard. Raised from before the check until
+// the TX write, then given back.
+TEST_F(Iface, AnAimedUplinkIsSentAboveTheOtherRadioTasks) {
+    FakeMac mac; mac.aim_in_us = -5000;
+    lif.setCmdDispatcher(&mac);
+    queueOneFrame(lif, kSenseFrame, 2);
+    answerCadWith(lif, 0);
+    proto_sim_task_priority = 6;
+    UBaseType_t at_fire = 0;
+    loranode::rec().on_tx = [&at_fire]() { at_fire = proto_sim_task_priority; };
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());
+    EXPECT_GT(at_fire, 7u) << "above taskLoraRx (7) and the other application tasks (6)";
+    EXPECT_EQ(proto_sim_task_priority, 6u);
+}
+
+TEST_F(Iface, AnUnaimedUplinkKeepsItsPriority) {
+    FakeMac mac;
+    lif.setCmdDispatcher(&mac);
+    queueOneFrame(lif, kSenseFrame, 2);
+    answerCadWith(lif, 0);
+    proto_sim_task_priority = 6;
+    UBaseType_t at_fire = 0;
+    loranode::rec().on_tx = [&at_fire]() { at_fire = proto_sim_task_priority; };
+    EXPECT_TRUE(lif.transmitOneQueuedFrame());
+    EXPECT_EQ(at_fire, 6u);
+    EXPECT_EQ(proto_sim_task_priority, 6u);
+}
+
 TEST_F(Iface, TxDoneOfAnAimedUplinkGivesItsTimingAndLetsTheNodeSleep) {
     // The check started 5 ms ago: the wait left is short enough for the host, where
     // the spin limit passes in a few ms.
