@@ -7137,6 +7137,31 @@ gridstate::State truthAt(const CmdDispatcherTestPeer &disp, int32_t rate_ppb) {
 }
 }  // namespace
 
+TEST_F(RealNodeFixture, AGridSyncAndItsSamplesLogHowFarNodeTimeIsFromTheCrystal) {
+    useSession();   // node N10: commands need a session
+    nodeclock::aheadForTest() = 1234;
+    nodeclock::sinceWakeForTest() = 5000;
+    testing::internal::CaptureStderr();
+    deliverStampedGridSync(disp, 765, /*err_us=*/0);
+    const std::string adopted = testing::internal::GetCapturedStderr();
+
+    nodeclock::aheadForTest() = -2900;
+    auto f = pack_stamped_sysop(/*msgid=*/766, /*round=*/20, /*offset=*/463'000);
+    testing::internal::CaptureStderr();
+    deliverStamped(disp, f, 20, 463'000, /*err_us=*/0);
+    const std::string sample = testing::internal::GetCapturedStderr();
+    nodeclock::aheadForTest() = 0;
+    nodeclock::sinceWakeForTest() = INT64_MAX;
+
+    EXPECT_NE(adopted.find("GridSync clock: node +1234 us ahead of the crystal, woke 5000 us ago"),
+              std::string::npos) << adopted;
+    const std::string where = "stamp round 0 + " +
+        std::to_string(kRefSlot * timedgrid::kSlotPitchUs) + " us, burst 0";
+    EXPECT_NE(adopted.find(where), std::string::npos) << adopted;
+    EXPECT_NE(sample.find("phase sample clock: node -2900 us ahead of the crystal, woke 5000 us ago"),
+              std::string::npos) << sample;
+}
+
 TEST_F(RealNodeFixture, AStampedGridSyncStartsTheRateSpanSoTheFirstBeaconLearnsTheRate) {
     useSession();   // node N10 (7820192): no plaintext GridSync before a session
     deliverStampedGridSync(disp, 760, /*err_us=*/0);
