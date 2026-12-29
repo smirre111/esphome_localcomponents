@@ -68,6 +68,12 @@ esp_err_t spi_device_transmit(spi_device_handle_t, spi_transaction_t* t) {
     return ESP_OK;
 }
 
+esp_err_t spi_device_polling_transmit(spi_device_handle_t h, spi_transaction_t* t) {
+    const esp_err_t e = spi_device_transmit(h, t);
+    if (e == ESP_OK) spisim::bus().txns.back().polling = true;
+    return e;
+}
+
 esp_err_t gpio_set_direction(gpio_num_t, gpio_mode_t) { return ESP_OK; }
 int gpio_get_level(gpio_num_t) { return 0; }
 esp_err_t gpio_config(const gpio_config_t *) { return ESP_OK; }

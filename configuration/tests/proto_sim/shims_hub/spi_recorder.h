@@ -16,6 +16,7 @@ namespace spisim {
 struct Txn {
     std::vector<uint8_t> tx;   // bytes clocked out, command byte first
     std::vector<uint8_t> rx;   // bytes clocked in (what the fake radio returned)
+    bool polling{false};       // sent without putting the caller to sleep
 
     uint8_t cmd() const { return tx.empty() ? 0 : tx[0]; }
     bool    isWrite() const { return (cmd() & 0x80) != 0; }

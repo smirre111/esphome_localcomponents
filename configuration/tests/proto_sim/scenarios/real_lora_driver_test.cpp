@@ -54,6 +54,19 @@ TEST_F(DriverTest, InitBringsUpTheBusAndAddsOneDevice) {
     EXPECT_EQ(spisim::bus().devices_added, 1);
 }
 
+// The interrupt-driven transfer puts the caller to sleep until the SPI interrupt has run and the
+// scheduler has woken it again. The TX write is the fire instant, so no access may do that.
+TEST_F(DriverTest, NoRegisterAccessPutsTheCallerToSleep) {
+    spisim::bus().txns.clear();
+    const auto payload = ramp(100);
+    lora_write(payload.data(), payload.size());
+    lora_tx();
+    (void) lora_readInterrupts();
+    ASSERT_GE(spisim::bus().txns.size(), (size_t) 4);
+    for (const auto &txn : spisim::bus().txns)
+        EXPECT_TRUE(txn.polling) << "register " << (int) txn.reg();
+}
+
 TEST_F(DriverTest, ASixtyByteFrameIsOneFifoTransactionNotSixtyOne) {
     const auto payload = ramp(60);
     EXPECT_EQ(lora_write(payload.data(), payload.size()), payload.size());

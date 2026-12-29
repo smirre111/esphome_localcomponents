@@ -165,7 +165,7 @@ void lora_write_reg(int reg, int val)
    if (xSemaphoreTake(xSemaphore, portMAX_DELAY) == pdTRUE)
    {
       gpio_set_level(gpio_num_t(CONFIG_CS_GPIO), 0);
-      spi_device_transmit(__spi, &t);
+      spi_device_polling_transmit(__spi, &t);   // no sleep: the caller times the radio
       gpio_set_level(gpio_num_t(CONFIG_CS_GPIO), 1);
 
       xSemaphoreGive(xSemaphore);
@@ -215,7 +215,7 @@ int lora_read_reg(int reg)
    if (xSemaphoreTake(xSemaphore, portMAX_DELAY) == pdTRUE)
    {
       gpio_set_level(gpio_num_t(CONFIG_CS_GPIO), 0);
-      spi_device_transmit(__spi, &t);
+      spi_device_polling_transmit(__spi, &t);   // no sleep: the caller times the radio
       gpio_set_level(gpio_num_t(CONFIG_CS_GPIO), 1);
 
       xSemaphoreGive(xSemaphore);
@@ -513,7 +513,7 @@ size_t lora_write(const uint8_t *buffer, size_t size)
       if (xSemaphoreTake(xSemaphore, portMAX_DELAY) == pdTRUE)
       {
          gpio_set_level(gpio_num_t(CONFIG_CS_GPIO), 0);
-         spi_device_transmit(__spi, &t);
+         spi_device_polling_transmit(__spi, &t);   // no sleep: the caller times the radio
          gpio_set_level(gpio_num_t(CONFIG_CS_GPIO), 1);
 
          xSemaphoreGive(xSemaphore);
