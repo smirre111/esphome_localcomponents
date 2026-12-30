@@ -133,7 +133,7 @@ namespace esphome
     class LORAClient;
 
 
-    // The send task outside its fire window (spawn_send_task, firePacket).
+    // The send task when no timed frame is being waited for or prepared.
     static constexpr unsigned kTxTaskPriority = 1;
 
     // TX write to first symbol on air: medians 313..514 us over three captures of 2026-12-29
@@ -442,6 +442,8 @@ namespace esphome
       // an infinite loop with blocking waits, and the interesting behaviour —
       // which frame goes next, and when — is all here.
       bool serviceTxQueue(int64_t now_us);
+      // The send task's wait between two passes (sendTask).
+      void waitForTxWork(int64_t now_us);
       void drainHandoffQueue_();
       // When the scheduler next has something to send. INT64_MAX if idle.
       int64_t nextTxEligibleUs(int64_t now_us) const;
@@ -655,7 +657,7 @@ namespace esphome
       void drainTxAccuracyReport_();
       // Both above lwIP (18), which may run on either core. WiFi (23) and esp_timer
       // (22) are higher but on core 0; the radio tasks are on core 1 with the main
-      // loop (1). The send task keeps its low priority outside the fire window,
+      // loop (1). The send task keeps its low priority unless a timed copy is due,
       // because it spins while a frame is on the air; the receive task therefore must
       // not wait on radio_mutex_ meanwhile (tx_holds_radio_), or it lends it 20.
       static constexpr UBaseType_t kRxTaskPriority = 20;

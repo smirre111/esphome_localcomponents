@@ -31,6 +31,7 @@ struct Recorder {
     std::vector<int64_t>              tx_us;     // when each of them fired
     std::vector<uint8_t>              staging;   // bytes since the last beginPacket
     std::function<void(size_t)>       on_tx;     // called after each fired copy with the count so far
+    std::function<void(const std::string &)> on_call;   // every driver call, by name
 
     void note(const char* fn) {
         calls.emplace_back(fn);
@@ -41,6 +42,7 @@ struct Recorder {
         // is no longer on the transmit path at all. Keying on lora_tx records
         // what actually went out, under either arrangement.
         const std::string name(fn);
+        if (on_call) on_call(name);
         if (name == "lora_tx") {
             packets.push_back(staging);
             // lora_tx IS the fire instant, so this is the only honest place to
@@ -77,6 +79,7 @@ struct Recorder {
         calls.clear(); packets.clear(); tx_us.clear(); staging.clear(); inbox.clear();
         txdone_us = 0;
         on_tx = nullptr;
+        on_call = nullptr;
     }
 };
 

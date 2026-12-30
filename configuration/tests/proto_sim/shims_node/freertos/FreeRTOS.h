@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <deque>
+#include <functional>
 #include <vector>
 
 using TickType_t       = uint32_t;
@@ -41,7 +42,9 @@ inline void portENTER_CRITICAL(portMUX_TYPE*)      {}
 inline void portEXIT_CRITICAL(portMUX_TYPE*)       {}
 inline void portENTER_CRITICAL(portMUX_TYPE& mux)  { (void)mux; }
 inline void portEXIT_CRITICAL(portMUX_TYPE& mux)   { (void)mux; }
-inline void vTaskDelay(TickType_t)                  {}
+// Lets a test look at the caller's state (its priority) where it would block.
+inline std::function<void()> proto_sim_on_block;
+inline void vTaskDelay(TickType_t)                  { if (proto_sim_on_block) proto_sim_on_block(); }
 // Absolute-deadline delay. The host has no scheduler to block on, so this
 // only advances the caller's wake-time bookkeeping, which is what the
 // tracker's burst loop reads back.
@@ -91,6 +94,7 @@ inline BaseType_t xQueueReceive(QueueHandle_t q, void* out, TickType_t /*wait*/)
 // ignored exactly as it is for xQueueReceive: a test that wants an item there
 // puts it there first.
 inline BaseType_t xQueuePeek(QueueHandle_t q, void* out, TickType_t /*wait*/) {
+    if (proto_sim_on_block) proto_sim_on_block();
     if (!q || q->items.empty()) return pdFALSE;
     if (out) std::copy_n(q->items.front().begin(), q->item_size,
                          static_cast<uint8_t*>(out));

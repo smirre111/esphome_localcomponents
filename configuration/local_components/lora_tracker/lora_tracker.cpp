@@ -580,7 +580,11 @@ namespace esphome
         const uint8_t slot =
             this->sched_.pop_due(now_us, kPrepareLeadUs, fire_at_us);
         if (slot == txqueue::kInvalidSlot)
+        {
+          // Nothing due: down again if the wait for it raised the task.
+          vTaskPrioritySet(nullptr, kTxTaskPriority);
           return false;
+        }
 
         rx_buffer = this->pool_.at(slot);
 
@@ -629,6 +633,7 @@ namespace esphome
       lora_tx_busy_ = false;
 
       this->pool_.put(rx_buffer);
+      vTaskPrioritySet(nullptr, kTxTaskPriority);
       return true;
     }
 
@@ -667,32 +672,41 @@ namespace esphome
           continue;
         }
 
-        // Nothing eligible. Sleep until either something becomes eligible or a
-        // producer hands over a new frame, whichever comes first.
-        //
-        // This replaces an xQueueReceive(portMAX_DELAY): with a deferred frame
-        // in the scheduler, blocking forever on the handoff queue would hold
-        // that frame until some UNRELATED traffic happened to arrive and wake
-        // the task. The peek is what makes the wait interruptible — the frame
-        // it sees is drained at the top of the next pass, not here.
-        const int64_t next_us = this->sched_.next_eligible_us(now_us);
-        TickType_t wait_ticks;
-        if (next_us == INT64_MAX)
-        {
-          wait_ticks = portMAX_DELAY;   // genuinely idle
-        }
-        else
-        {
-          // Wake kPrepareLeadUs early, or the frame is popped only after its
-          // instant has passed and there is nothing left to place it with.
-          const int64_t delta_us = next_us - now_us - kPrepareLeadUs;
-          wait_ticks = (delta_us <= 0) ? 0
-                                       : pdMS_TO_TICKS(delta_us / 1000 + 1);
-        }
-
-        tx_buffer_t *peeked = nullptr;
-        xQueuePeek(data_queue, &peeked, wait_ticks);
+        this->waitForTxWork(now_us);
       }
+    }
+
+    // Nothing eligible. Sleep until either something becomes eligible or a
+    // producer hands over a new frame, whichever comes first.
+    //
+    // This replaces an xQueueReceive(portMAX_DELAY): with a deferred frame
+    // in the scheduler, blocking forever on the handoff queue would hold
+    // that frame until some UNRELATED traffic happened to arrive and wake
+    // the task. The peek is what makes the wait interruptible — the frame
+    // it sees is drained at the top of the next pass, not here.
+    void LORATracker::waitForTxWork(int64_t now_us)
+    {
+      const int64_t next_us = this->sched_.next_eligible_us(now_us);
+      TickType_t wait_ticks;
+      if (next_us == INT64_MAX)
+      {
+        wait_ticks = portMAX_DELAY;   // genuinely idle
+      }
+      else
+      {
+        // Wake kPrepareLeadUs early, or the frame is popped only after its
+        // instant has passed and there is nothing left to place it with.
+        const int64_t delta_us = next_us - now_us - kPrepareLeadUs;
+        wait_ticks = (delta_us <= 0) ? 0
+                                     : pdMS_TO_TICKS(delta_us / 1000 + 1);
+        // Wake above the main loop, which shares this core. Not without a wait:
+        // a pass that finds nothing due would spin above it.
+        if (wait_ticks > 0)
+          vTaskPrioritySet(nullptr, kFirePriority);
+      }
+
+      tx_buffer_t *peeked = nullptr;
+      xQueuePeek(data_queue, &peeked, wait_ticks);
     }
 
     void LORATracker::receive()
@@ -1177,10 +1191,15 @@ namespace esphome
         // This copy's instant: copy 0's plus cnt strides, when copy 0 was placed.
         const int64_t copy_at_us = this->waitCopyInstant_(cnt, base_us, stride_eff_ms);
 
+        // A copy with an instant (placed, or stamped) is prepared above the
+        // main loop; firePacket comes down again after the TX write.
+        if (copy_at_us > 0 || (canStamp && spec.fire_stamp && this->grid_.started()))
+          vTaskPrioritySet(nullptr, kFirePriority);
         if (canStamp)
           this->sendStampedCopy_(frame, cnt, copy_at_us, spec);
         else
           this->sendPacketAt(data, len, copy_at_us);
+        vTaskPrioritySet(nullptr, kTxTaskPriority);   // a dropped copy never reached firePacket
 
         // An unplaced burst paces from the instant copy 0 actually LEFT, not from
         // before whatever preceded it.
@@ -1237,7 +1256,10 @@ namespace esphome
         {
           const int64_t wait_us = copy_at_us - esp_timer_get_time() - kPrepareLeadUs;
           if (wait_us >= 1000)
+          {
+            vTaskPrioritySet(nullptr, kFirePriority);   // wake above the main loop
             vTaskDelay(pdMS_TO_TICKS((uint32_t) (wait_us / 1000)));
+          }
         }
       }
       return copy_at_us;

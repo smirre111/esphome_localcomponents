@@ -2492,3 +2492,120 @@ TEST(RealTracker, TheSendTaskOutranksTheMainLoopUntilTheTxWrite) {
     t.sendPacketBytes(frame, sizeof(frame));
     EXPECT_EQ(proto_sim_task_priority, 1u);
 }
+
+// =============================================================================
+// A timed frame is prepared, and waited for, above the main loop: it shares the
+// send task's core, and a send task at its priority got to a placed frame up to
+// 5.7 ms after its instant (hub, 2026-12-30).
+// =============================================================================
+namespace {
+std::vector<UBaseType_t> g_prio;   // the send task's priority at each look
+bool prioSealer(void *ctx, const mac::MacHdr &h, const uint8_t *ct, size_t len, uint8_t tag[8]) {
+    g_prio.push_back(proto_sim_task_priority);
+    return fakeSealer(ctx, h, ct, len, tag);
+}
+void resetPrio() {
+    lorahal::rec().reset();
+    proto_sim_timer_reset();
+    proto_sim_timer_set_now_us(3'000'000);
+    g_seal = SealLog{};
+    g_prio.clear();
+    proto_sim_task_priority = 1;
+    proto_sim_on_block = nullptr;
+}
+bool queueSealed(TxProbe &t, int64_t earliest_us) {
+    auto f = encryptedFrame();
+    TxPolicy p;
+    p.copies = 1;
+    p.earliest_us = earliest_us;
+    p.sealer = &prioSealer;
+    p.seal_binding = kBinding;
+    return t.send(f.data(), f.size(), p);
+}
+}  // namespace
+
+TEST(RealTrackerPriority, APlacedCopyIsPreparedAboveTheMainLoop) {
+    resetPrio();
+    TxProbe t;
+    t.init();
+    ASSERT_TRUE(queueSealed(t, 3'010'000));
+    ASSERT_TRUE(t.serviceTxQueue(3'000'000));
+    ASSERT_EQ(g_prio.size(), 1u);
+    EXPECT_GT(g_prio[0], 18u);
+    EXPECT_EQ(proto_sim_task_priority, 1u);
+}
+
+TEST(RealTrackerPriority, AStampedCopyIsPreparedAboveTheMainLoop) {
+    resetPrio();
+    LORATracker t;
+    t.startGrid();
+    auto f = encryptedFrame();
+    t.sendPacketBurst(f.data(), f.size(), 1, 0, 0, false, &prioSealer, kBinding);
+    ASSERT_EQ(g_prio.size(), 1u);
+    EXPECT_GT(g_prio[0], 18u) << "its stamp is an instant too";
+    EXPECT_EQ(proto_sim_task_priority, 1u);
+}
+
+TEST(RealTrackerPriority, AFrameWithoutAnInstantIsPreparedAtTheLowPriority) {
+    resetPrio();
+    LORATracker t;   // no grid: nothing to stamp
+    auto f = encryptedFrame();
+    t.sendPacketBurst(f.data(), f.size(), 1, 0, 0, false, &prioSealer, kBinding);
+    ASSERT_EQ(g_prio.size(), 1u);
+    EXPECT_EQ(g_prio[0], 1u);
+}
+
+TEST(RealTrackerPriority, ADroppedCopyDoesNotLeaveThePriorityRaised) {
+    resetPrio();
+    g_seal.answer = false;
+    LORATracker t;
+    t.startGrid();
+    auto f = encryptedFrame();
+    lorahal::rec().on_call = [](const std::string &name) {
+        if (name == "lora_receive") g_prio.push_back(proto_sim_task_priority);   // the gap's RX
+    };
+    t.sendPacketBurst(f.data(), f.size(), 2, 0, 0, false, &fakeSealer, kBinding);
+    lorahal::rec().on_call = nullptr;
+    ASSERT_FALSE(g_prio.empty()) << "the gap between the copies listened";
+    for (UBaseType_t p : g_prio) EXPECT_EQ(p, 1u);
+    EXPECT_EQ(proto_sim_task_priority, 1u);
+}
+
+TEST(RealTrackerPriority, ALaterCopyOfAPlacedBurstIsWaitedForAboveTheMainLoop) {
+    resetPrio();
+    LORATracker t;
+    auto f = packedOperationFrame();
+    proto_sim_on_block = [] { g_prio.push_back(proto_sim_task_priority); };
+    t.sendPacketBurst(f.data(), f.size(), 2, 88, 3'010'000);
+    proto_sim_on_block = nullptr;
+    ASSERT_FALSE(g_prio.empty());
+    EXPECT_GT(g_prio.front(), 18u);
+    EXPECT_EQ(proto_sim_task_priority, 1u);
+}
+
+TEST(RealTrackerPriority, APlacedFrameIsWaitedForAboveTheMainLoop) {
+    resetPrio();
+    TxProbe t;
+    t.init();
+    ASSERT_TRUE(queueSealed(t, 4'000'000));
+    ASSERT_FALSE(t.serviceTxQueue(3'000'000));
+    proto_sim_on_block = [] { g_prio.push_back(proto_sim_task_priority); };
+    t.waitForTxWork(3'000'000);
+    proto_sim_on_block = nullptr;
+    ASSERT_EQ(g_prio.size(), 1u);
+    EXPECT_GT(g_prio[0], 18u) << "the wake-up for the instant preempts the main loop";
+    // The pass after the wake-up that finds nothing due comes back down.
+    ASSERT_FALSE(t.serviceTxQueue(3'500'000));
+    EXPECT_EQ(proto_sim_task_priority, 1u);
+}
+
+TEST(RealTrackerPriority, AnIdleSendTaskWaitsAtTheLowPriority) {
+    resetPrio();
+    TxProbe t;
+    t.init();
+    proto_sim_on_block = [] { g_prio.push_back(proto_sim_task_priority); };
+    t.waitForTxWork(3'000'000);
+    proto_sim_on_block = nullptr;
+    ASSERT_EQ(g_prio.size(), 1u);
+    EXPECT_EQ(g_prio[0], 1u);
+}
