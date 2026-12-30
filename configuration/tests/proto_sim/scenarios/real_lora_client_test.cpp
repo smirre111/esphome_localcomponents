@@ -13062,6 +13062,7 @@ TEST(StopNow, AStopToANodeOnTheGridIsAlsoSentAtOnce) {
     EXPECT_LT(h.tracker.sent_earliest_us[0], now + 100'000);
     EXPECT_GT(h.tracker.sent_earliest_us[1], h.tracker.sent_earliest_us[0]) << "the command as usual follows";
     EXPECT_EQ(h.tracker.sent_policy[0].priority, 0) << "a STOP goes first";
+    EXPECT_TRUE(h.tracker.sent_policy[0].urgent) << "into a running burst's gap";
     EXPECT_EQ(h.tracker.sent_policy[1].priority, 0) << "its burst too";
     const auto frames = h.radio.hub_to_node_frames();
     ASSERT_EQ(frames.size(), 2u);
@@ -13079,6 +13080,7 @@ TEST(StopNow, AMoveIsNotSentAtOnce) {
     h.rol.send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, COV_OPERATION__CMD_OPEN, 0.0f);
     EXPECT_EQ(h.tracker.sent_copies.size(), 1u);
     EXPECT_EQ(h.tracker.sent_policy[0].priority, 1) << "a move takes its turn";
+    EXPECT_FALSE(h.tracker.sent_policy[0].urgent);
 }
 
 TEST(StopNow, ANodeOffTheGridGetsItsBurstOnly) {

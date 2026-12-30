@@ -51,6 +51,7 @@ struct TxPolicy {
     mac::CopySealer sealer{nullptr};
     uint64_t        seal_binding{0};
     bool            fire_stamp{true};
+    bool     urgent{false};
 };
 
 

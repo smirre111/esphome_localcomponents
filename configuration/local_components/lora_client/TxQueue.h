@@ -78,6 +78,7 @@ struct Entry
     uint32_t seq{0};               // insertion order; the stable tiebreak
     bool     used{false};
     int64_t  air_us{0};            // an unplaced BURST's time on the channel; 0 = anything else
+    int64_t  gap_air_us{0};        // an urgent single copy's air time; 0 = never in a burst's gap
 };
 
 class Queue
@@ -97,13 +98,14 @@ class Queue
     // Returns false when full. The caller keeps its buffer and can retry or
     // drop with a log — silently discarding a downlink is how a command
     // disappears with no trace.
-    bool push(uint8_t slot, int64_t earliest_us, Priority priority, int64_t air_us = 0)
+    bool push(uint8_t slot, int64_t earliest_us, Priority priority, int64_t air_us = 0,
+              int64_t gap_air_us = 0)
     {
         if (slot == kInvalidSlot) return false;
         for (uint8_t i = 0; i < kMaxEntries; ++i)
         {
             if (entries_[i].used) continue;
-            entries_[i] = Entry{slot, earliest_us, priority, this->next_seq_++, true, air_us};
+            entries_[i] = Entry{slot, earliest_us, priority, this->next_seq_++, true, air_us, gap_air_us};
             this->count_++;
             return true;
         }
@@ -151,6 +153,37 @@ class Queue
         entries_[best] = Entry{};
         this->count_--;
         return slot;
+    }
+
+    // An urgent copy that can leave (not before now + lead_us, nor before its
+    // instant) and be off the air by deadline_us: between two copies of a burst.
+    uint8_t popInGap(int64_t now_us, int64_t lead_us, int64_t deadline_us, int64_t &earliest_us_out)
+    {
+        earliest_us_out = 0;
+        int8_t best = -1;
+        for (uint8_t i = 0; i < kMaxEntries; ++i)
+        {
+            const Entry &e = entries_[i];
+            if (!e.used || e.gap_air_us <= 0) continue;
+            const int64_t start_us = e.earliest_us > now_us + lead_us ? e.earliest_us : now_us + lead_us;
+            if (start_us + e.gap_air_us > deadline_us) continue;
+            if (best < 0 || better_(e, entries_[best])) best = (int8_t) i;
+        }
+        if (best < 0) return kInvalidSlot;
+
+        const uint8_t slot = entries_[best].slot;
+        earliest_us_out    = entries_[best].earliest_us;
+        entries_[best] = Entry{};
+        this->count_--;
+        return slot;
+    }
+
+    // Is an urgent copy due by `t_us`?
+    bool urgentDueBy(int64_t t_us) const
+    {
+        for (const Entry &e : entries_)
+            if (e.used && e.gap_air_us > 0 && e.earliest_us <= t_us) return true;
+        return false;
     }
 
     // When the next entry becomes eligible, for a caller that must wait rather

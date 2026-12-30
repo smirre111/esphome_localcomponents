@@ -56,6 +56,7 @@ typedef struct
   mac::CopySealer tx_sealer;
   uint64_t        tx_seal_binding;
   uint8_t         tx_fire_stamp;  // TxPolicy::fire_stamp
+  uint8_t         tx_urgent;      // TxPolicy::urgent
 } tx_buffer_t;
 
 // Statistics

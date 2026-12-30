@@ -297,7 +297,7 @@ namespace esphome
       // last copy holds the room's response window. A refusal costs only that extra copy.
       for (const Work::Imm &m : w.immediate)
         this->host_.sendPlaced(w.addrs[m.idx], w.frame.data(), w.frame.size(), m.t0, w.skey(), r.cmd_id,
-                               w.seal, /*expects_reply=*/false);
+                               w.seal, /*expects_reply=*/false, /*urgent=*/true);
       this->sendTrain_(w, r);
       const int64_t repeat_end_us = this->repeatStop_(w, r);
       for (size_t i = 0; i < w.addrs.size(); ++i)
@@ -330,7 +330,7 @@ namespace esphome
         r.members[i].t0_us = w.in.member[i].placed_t0_us;
         r.members[i].queued = this->host_.sendPlaced(w.addrs[i], w.frame.data(), w.frame.size(),
                                                      w.in.member[i].placed_t0_us, w.skey(), r.cmd_id, w.seal,
-                                                     /*expects_reply=*/k + 1 == w.placed_order.size());
+                                                     /*expects_reply=*/k + 1 == w.placed_order.size(), /*urgent=*/w.stop);
       }
     }
 
@@ -359,7 +359,7 @@ namespace esphome
           if (clashes(busy, me))
             continue;
           if (!this->host_.sendPlaced(w.addrs[i], w.frame.data(), w.frame.size(), t0, w.skey(), r.cmd_id,
-                                      w.seal, /*expects_reply=*/false))
+                                      w.seal, /*expects_reply=*/false, /*urgent=*/true))
             return repeat_end_us;
           busy.push_back(me);
           repeat_end_us = std::max(repeat_end_us, me.to);

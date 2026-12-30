@@ -584,3 +584,21 @@ TEST(GroupHost, IssueWithEveryMemberAsleepFallsBackToNobody) {
     EXPECT_FALSE(r.a.awaitingAck());
     EXPECT_FALSE(r.b.awaitingAck());
 }
+
+TEST(GroupHost, ARoomStopsPlacedCopiesAreMarkedUrgentOnTheRealListenerAndAMoveIsNot) {
+    Rig r;
+    r.makeModeB(r.b);
+    size_t before = r.tracker.sent_raw.size();
+    ASSERT_EQ(r.send(kOpen).status, GroupCoordinator::Status::Sent);
+    for (size_t i = before; i < r.tracker.sent_policy.size(); ++i)
+        EXPECT_FALSE(r.tracker.sent_policy[i].urgent) << "frame " << i;
+    before = r.tracker.sent_raw.size();
+    ASSERT_EQ(r.send(GroupCommand{false, 0.0f, COV_OPERATION__CMD_STOP}).status, GroupCoordinator::Status::Sent);
+    size_t single = 0;
+    for (size_t i = before; i < r.tracker.sent_policy.size(); ++i)
+        if (r.tracker.sent_policy[i].copies == 1) {
+            ++single;
+            EXPECT_TRUE(r.tracker.sent_policy[i].urgent) << "frame " << i;
+        }
+    EXPECT_GE(single, 2u) << "the immediate copy and the train's";
+}

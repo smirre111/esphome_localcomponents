@@ -98,11 +98,11 @@ struct FakeHost : GroupHost {
     int placed_limit{-1};      // the transmit pool: accepts this many placed frames, then refuses
     int placed_attempts{0};
     bool sendPlaced(uint8_t m, const uint8_t *f, size_t n, int64_t t0, uint32_t sk, uint32_t g,
-                    const mac2::FrameSeal &s, bool expects_reply) override {
+                    const mac2::FrameSeal &s, bool expects_reply, bool urgent) override {
         ++placed_attempts;
         if (placed_limit >= 0 && count(Sent::Placed) >= placed_limit) return false;
         Sent x; x.kind = Sent::Placed; x.member = m; x.bytes.assign(f, f + n); x.t0 = t0;
-        x.expects_reply = expects_reply;
+        x.expects_reply = expects_reply; x.urgent = urgent;
         x.skey = sk; x.gen = g; x.seal = s;
         sent.push_back(x);
         return accept;
@@ -896,10 +896,24 @@ TEST_F(Rig, ARoomStopBurstIsUrgentAndARoomMoveIsNot) {
     coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
     ASSERT_EQ(host.count(Sent::Burst), 1);
     for (const Sent &x : host.sent)
-        if (x.kind == Sent::Burst) EXPECT_FALSE(x.urgent);
+        if (x.kind == Sent::Burst || x.kind == Sent::Placed) EXPECT_FALSE(x.urgent);
     host.sent.clear();
     coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
     ASSERT_EQ(host.count(Sent::Burst), 1);
     for (const Sent &x : host.sent)
-        if (x.kind == Sent::Burst) EXPECT_TRUE(x.urgent);
+        if (x.kind == Sent::Burst || x.kind == Sent::Placed) EXPECT_TRUE(x.urgent);
+}
+
+TEST_F(Rig, EveryPlacedCopyOfARoomStopIsUrgentAndARoomMovesAreNot) {
+    host.members[17] = mode_b(5);
+    host.members[18] = mode_b(3);
+    coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_GT(host.count(Sent::Placed), 0);
+    for (const Sent &x : host.sent)
+        if (x.kind == Sent::Placed) EXPECT_FALSE(x.urgent);
+    host.sent.clear();
+    coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_GT(host.count(Sent::Placed), 2) << "immediate copies, the train and its repeats";
+    for (const Sent &x : host.sent)
+        if (x.kind == Sent::Placed) EXPECT_TRUE(x.urgent) << "copy at " << x.t0;
 }

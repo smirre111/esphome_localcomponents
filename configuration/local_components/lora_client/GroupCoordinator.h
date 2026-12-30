@@ -89,7 +89,7 @@ namespace esphome
                              bool expects_reply, bool urgent) = 0;   // urgent: a STOP
       virtual bool sendPlaced(uint8_t member, const uint8_t *frame, size_t len, int64_t t0_us,
                               uint32_t supersede_key, uint32_t supersede_gen,
-                              const mac2::FrameSeal &seal, bool expects_reply) = 0;
+                              const mac2::FrameSeal &seal, bool expects_reply, bool urgent) = 0;
       virtual bool sendUnicast(uint8_t member, const GroupCommand &cmd) = 0;
       // The unicast fallback for a member that never confirmed the group frame (D12): the
       // ordinary cover op under the room command's own `cmd_id` (a node that already ran the

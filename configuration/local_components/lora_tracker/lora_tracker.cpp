@@ -548,7 +548,13 @@ namespace esphome
                                      this->onAirLen_(rx_buffer->length, rx_buffer->tx_fire_stamp != 0),
                                      rx_buffer->tx_expects_reply != 0);
 
-        if (!this->sched_.push(slot, rx_buffer->tx_earliest_us, prio, air_us))
+        // An urgent single copy says how long it needs in another burst's gap.
+        int64_t gap_air_us = 0;
+        if (rx_buffer->tx_urgent != 0 && rx_buffer->tx_copies == 1)
+          gap_air_us = loratiming::downlinkTimeOnAirUs(
+              this->onAirLen_(rx_buffer->length, rx_buffer->tx_fire_stamp != 0));
+
+        if (!this->sched_.push(slot, rx_buffer->tx_earliest_us, prio, air_us, gap_air_us))
         {
           // The scheduler is full. Refuse loudly and return the buffer — the
           // alternative, silently sending it out of order, would defeat the
@@ -644,6 +650,100 @@ namespace esphome
       return true;
     }
 
+    // A STOP must not wait for a whole burst (about 1.85 s with the listen after
+    // it). Between two copies, send the urgent ones that fit: each leaves no
+    // earlier than its instant and is off the air a stamp lead before the next
+    // copy, so the burst keeps its geometry. One that does not fit waits for a
+    // later gap or the burst's end.
+    void LORATracker::sendUrgentInGap_(int64_t next_copy_us)
+    {
+      const int64_t deadline_us = next_copy_us - kStampLeadUs;
+      for (;;)
+      {
+        this->drainHandoffQueue_();
+        int64_t       at_us = 0;
+        const uint8_t slot  = this->sched_.pop_in_gap(esp_timer_get_time(), kStampLeadUs, deadline_us, at_us);
+        if (slot != txqueue::kInvalidSlot)
+        {
+          this->sendGapCopy_(this->pool_.at(slot), at_us);
+          continue;
+        }
+        const int64_t left_us = deadline_us - esp_timer_get_time() - kStampLeadUs;
+        tx_buffer_t  *peeked  = nullptr;
+        if (left_us < 1000)
+          return;
+        // Above the main loop, so the next copy is not late by a loop pass.
+        vTaskPrioritySet(nullptr, kFirePriority);
+        if (xQueuePeek(data_queue, &peeked, pdMS_TO_TICKS((uint32_t) (left_us / 1000))) != pdTRUE)
+          return;
+      }
+    }
+
+    // One urgent copy inside another burst's gap. The burst's own reply flag,
+    // reservation and stamp report are left as they are; the radio is back in RX
+    // afterwards.
+    void LORATracker::sendGapCopy_(tx_buffer_t *b, int64_t at_us)
+    {
+      if (!this->sched_.is_current(b->tx_supersede_key, b->tx_supersede_gen))
+      {
+        this->tx_superseded_drops_++;
+        this->pool_.put(b);
+        return;
+      }
+      const int64_t wait_us = at_us - esp_timer_get_time() - kPrepareLeadUs;
+      if (wait_us >= 1000)
+        vTaskDelay(pdMS_TO_TICKS((uint32_t) (wait_us / 1000)));
+
+      this->lora_tx_busy_ = true;
+      vTaskPrioritySet(nullptr, kFirePriority);
+      mac0::TxFrame frame(b->data, b->length);
+      if (frame.ok())
+      {
+        bool       late = false;
+        BurstCopy  spec;
+        spec.encrypted    = frame.encrypted();
+        spec.fire_stamp   = b->tx_fire_stamp != 0;
+        spec.on_mark      = this->burstClaimsMark_(b->tx_on_mark != 0, at_us, &late);
+        spec.sealer       = b->tx_sealer;
+        spec.seal_binding = &b->tx_seal_binding;
+        frame.setBurst(1, spec.on_mark);
+        const StampedBurst burst_stamps = this->stamped_acc_;
+        this->sendStampedCopy_(frame, 0, at_us, spec);
+        this->stamped_acc_ = burst_stamps;
+      }
+      else
+      {
+        this->sendPacketAt(b->data, b->length, at_us);
+      }
+      vTaskPrioritySet(nullptr, kTxTaskPriority);
+      this->pool_.put(b);
+
+      if (this->radio_mutex_ != nullptr)
+        xSemaphoreTake(this->radio_mutex_, portMAX_DELAY);
+      lora_receive(0);
+      this->trace_('A');
+      if (this->radio_mutex_ != nullptr)
+        xSemaphoreGive(this->radio_mutex_);
+      this->lora_tx_busy_ = false;
+    }
+
+    // The listen after a burst, ended early when a STOP is due within it.
+    bool LORATracker::holdAfterBurst_(uint32_t hold_ms)
+    {
+      const int64_t end_us = esp_timer_get_time() + (int64_t) hold_ms * 1000;
+      for (;;)
+      {
+        this->drainHandoffQueue_();
+        if (this->sched_.urgent_due_by(end_us))
+          return true;
+        const int64_t left_us = end_us - esp_timer_get_time();
+        tx_buffer_t  *peeked  = nullptr;
+        if (left_us < 1000 ||
+            xQueuePeek(data_queue, &peeked, pdMS_TO_TICKS((uint32_t) (left_us / 1000))) != pdTRUE)
+          return false;
+      }
+    }
+
     void LORATracker::sendTask(void *pvParameters)
     {
       (void)pvParameters;
@@ -675,7 +775,7 @@ namespace esphome
           // next round's first mark 344 872 us late (measured 2026-09-15).
           const uint32_t hold_ms = this->postTxHoldMs();
           if (hold_ms > 0)
-            vTaskDelay(pdMS_TO_TICKS(hold_ms));
+            this->holdAfterBurst_(hold_ms);
           continue;
         }
 
@@ -1070,6 +1170,7 @@ namespace esphome
         rx_buffer->tx_sealer        = policy.sealer;
         rx_buffer->tx_seal_binding  = policy.seal_binding;
         rx_buffer->tx_fire_stamp    = policy.fire_stamp ? 1 : 0;
+        rx_buffer->tx_urgent        = policy.urgent ? 1 : 0;
 
         // Recorded HERE, at the moment the frame is accepted, not when it
         // reaches the front. A second command queued while the first is still
@@ -1130,6 +1231,7 @@ namespace esphome
       // the send task, between a copy's stamp and its fire instant. Anomalies
       // are counted here and reported from loop() (drainTxAnomalyReport_).
       TickType_t xLastWakeTime = xTaskGetTickCount();
+      int64_t    wake_us       = esp_timer_get_time();   // xLastWakeTime on the fire clock
 
       // WHERE EACH COPY GOES. The node backs a copy's arrival out to copy 0 as
       // arrival - burstIndex * 88 ms, so copy k must leave at copy 0 + k * stride.
@@ -1218,6 +1320,7 @@ namespace esphome
         if (cnt == 0)
         {
           xLastWakeTime = xTaskGetTickCount();
+          wake_us       = esp_timer_get_time();
           if (late)
             base_us = (this->last_fire_us_ >= burst_start_us) ? this->last_fire_us_ + kRadioStartUs
                                                               : esp_timer_get_time();
@@ -1226,7 +1329,11 @@ namespace esphome
         // No gap after the final copy — the caller clears lora_tx_busy_ and the
         // loop returns to RX immediately.
         if (cnt + 1 < burstCopies)
-          this->rxGap_(not_before_us <= 0, &xLastWakeTime, xFrequency);
+        {
+          const int64_t next_copy_us = (not_before_us > 0 ? base_us : wake_us) +
+                                       (int64_t) (cnt + 1) * (int64_t) stride_eff_ms * 1000;
+          this->rxGap_(not_before_us <= 0, &xLastWakeTime, xFrequency, next_copy_us);
+        }
       }
       this->publishStampedBurst_();
     }
@@ -1381,7 +1488,8 @@ namespace esphome
     // cover op retransmitted to 4/4. Clearing lora_tx_busy_ here lets the main
     // loop's receive() read any incoming reply (in the main task, where the
     // scheduler/NVS/publish are safe) during the gap.
-    void LORATracker::rxGap_(bool paced, TickType_t *last_wake, TickType_t frequency)
+    void LORATracker::rxGap_(bool paced, TickType_t *last_wake, TickType_t frequency,
+                             int64_t next_copy_us)
     {
       // Arm RX under the mutex, then drop the busy hint so the main loop can
       // read the FIFO during the gap. The mutex (not the flag) guarantees the
@@ -1395,6 +1503,7 @@ namespace esphome
         xSemaphoreGive(this->radio_mutex_);
 
       this->lora_tx_busy_ = false; // allow loop()->receive() to read the FIFO
+      this->sendUrgentInGap_(next_copy_us);
       // A placed burst waits for each copy's own instant at the top of the
       // loop; only an unplaced one is paced by the tick schedule.
       if (paced)

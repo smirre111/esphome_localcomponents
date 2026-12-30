@@ -36,14 +36,20 @@ namespace esphome
       static constexpr size_t kMaxReservations = 12;
 
       // ---- the order (send task only) ----
-      bool    push(uint8_t slot, int64_t earliest_us, txqueue::Priority priority, int64_t air_us = 0)
+      bool    push(uint8_t slot, int64_t earliest_us, txqueue::Priority priority, int64_t air_us = 0,
+                   int64_t gap_air_us = 0)
       {
-        return this->queue_.push(slot, earliest_us, priority, air_us);
+        return this->queue_.push(slot, earliest_us, priority, air_us, gap_air_us);
       }
       uint8_t pop_due(int64_t now_us, int64_t lead_us, int64_t &earliest_us_out)
       {
         return this->queue_.popDue(now_us, lead_us, earliest_us_out);
       }
+      uint8_t pop_in_gap(int64_t now_us, int64_t lead_us, int64_t deadline_us, int64_t &earliest_us_out)
+      {
+        return this->queue_.popInGap(now_us, lead_us, deadline_us, earliest_us_out);
+      }
+      bool    urgent_due_by(int64_t t_us) const { return this->queue_.urgentDueBy(t_us); }
       int64_t next_eligible_us(int64_t now_us) const { return this->queue_.nextEligibleUs(now_us); }
       uint8_t queued() const { return this->queue_.size(); }
 

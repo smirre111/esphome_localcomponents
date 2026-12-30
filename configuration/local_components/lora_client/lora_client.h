@@ -638,7 +638,7 @@ namespace esphome
       // spent only if the frame entered the queue, as for a unicast.
       bool      group_send_placed(const uint8_t *frame, size_t len, int64_t t0_us,
                                   uint32_t supersede_key, uint32_t supersede_gen,
-                                  const mac2::FrameSeal &seal, bool expects_reply = true);
+                                  const mac2::FrameSeal &seal, bool expects_reply = true, bool urgent = false);
       // The ordinary tracked cover op (a member without the room key).
       bool      group_send_cover_op(bool is_position, float position, int32_t operation);
       // The room command's fallback: the same op under the command's own cmd_id, with the

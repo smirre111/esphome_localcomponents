@@ -1089,6 +1089,7 @@ struct DeferProbe : TxProbe {
     using LORATracker::busyUntilUs;
     using LORATracker::placedBusyUntilUs;
     using LORATracker::nextClearT0ForSlotUs;
+    using LORATracker::holdAfterBurst_;
 };
 }  // namespace
 
@@ -2674,4 +2675,120 @@ TEST(RealTrackerBurstHold, AnUrgentBurstGoesNowAndDoesNotWaitOutAListenWindow) {
     ASSERT_TRUE(t.send(frame.data(), frame.size(), stop));
     ASSERT_TRUE(t.serviceTxQueue(a));
     EXPECT_GT(lorahal::rec().packets.size(), 1u);
+}
+
+// ---------------------------------------------------------------------------
+// A STOP queued while a burst is on the air goes into one of its gaps (review
+// timing-2026-12-30 F2): it used to wait for the whole burst and the listen.
+// In this harness a copy takes no air time and vTaskDelay no time; a stride
+// under the fire busy-wait cap (46.875 ms) makes every copy hit its instant.
+// ---------------------------------------------------------------------------
+namespace {
+constexpr uint32_t kShortStrideMs = 45;
+constexpr int64_t  kBase = 10'000'000;
+
+struct GapRig {
+    DeferProbe t;
+    GapRig() {
+        lorahal::rec().reset();
+        proto_sim_timer_reset();
+        proto_sim_timer_set_now_us(kBase);
+        t.init();
+    }
+    static TxPolicy urgent(int64_t in_us = 10'000) {
+        TxPolicy p;
+        p.copies      = 1;
+        p.priority    = 0;
+        p.urgent      = true;
+        p.earliest_us = esp_timer_get_time() + in_us;
+        return p;
+    }
+    void send(std::vector<uint8_t> f, const TxPolicy &p) { ASSERT_TRUE(t.send(f.data(), f.size(), p)); }
+    // Queue a placed 5-copy burst, run `during` once its second copy has fired.
+    void burst(const std::function<void()> &during) {
+        TxPolicy b;
+        b.copies      = 5;
+        b.stride_ms   = kShortStrideMs;
+        b.earliest_us = kBase + 100'000;
+        send(tagged(0xAA), b);
+        lorahal::rec().on_tx = [during](size_t n) { if (n == 2) during(); };
+        proto_sim_timer_set_now_us(kBase + 90'000);   // copy 0 is within the prepare lead
+        ASSERT_TRUE(t.serviceTxQueue(esp_timer_get_time()));
+        while (t.serviceTxQueue(esp_timer_get_time())) {}
+        lorahal::rec().on_tx = nullptr;
+    }
+    std::string order() const {
+        std::string s;
+        for (const auto &p : lorahal::rec().packets) s += p.front() == 0xAA ? 'b' : p.front() == 0x55 ? 'S' : '?';
+        return s;
+    }
+};
+}  // namespace
+
+TEST(RealTrackerGap, AStopQueuedDuringABurstLeavesInTheNextGap) {
+    GapRig r;
+    int64_t wanted = 0;
+    r.burst([&] {
+        const TxPolicy s = GapRig::urgent();
+        wanted = s.earliest_us;
+        r.send(tagged(0x55), s);
+    });
+    ASSERT_EQ(r.order(), "bbSbbb");
+    // The radio is triggered a fixed start-up time early, the same for every frame.
+    const int64_t early = kBase + 100'000 - lorahal::rec().tx_us[0];
+    ASSERT_TRUE(early >= 0 && early < 1'000) << early;
+    EXPECT_EQ(lorahal::rec().tx_us[2], wanted - early) << "the STOP on its own instant";
+    for (size_t k : {1u, 3u, 4u, 5u})
+        EXPECT_EQ(lorahal::rec().tx_us[k] - lorahal::rec().tx_us[0], (int64_t) (k > 2 ? k - 1 : k) * 45'000)
+            << "the burst keeps its geometry, copy " << k;
+}
+
+TEST(RealTrackerGap, AnImmediateFrameThatIsNotAStopWaitsForTheBurstToEnd) {
+    GapRig r;
+    r.burst([&] {
+        TxPolicy p = GapRig::urgent();
+        p.urgent   = false;
+        r.send(tagged(0x55), p);
+    });
+    EXPECT_EQ(r.order(), "bbbbbS");
+}
+
+TEST(RealTrackerGap, AStopTooLongForTheGapWaitsAndTheBurstIsUntouched) {
+    GapRig r;
+    r.burst([&] { r.send(std::vector<uint8_t>(200, 0x55), GapRig::urgent()); });
+    EXPECT_EQ(r.order(), "bbbbbS");
+}
+
+TEST(RealTrackerGap, ASupersededStopIsNotSentInTheGap) {
+    GapRig r;
+    r.burst([&] {
+        TxPolicy a      = GapRig::urgent();
+        a.supersede_key = 17;
+        a.supersede_gen = 1;
+        r.send(tagged(0x66), a);
+        a.supersede_gen = 2;
+        r.send(tagged(0x55), a);
+    });
+    EXPECT_EQ(r.order(), "bbSbbb");
+}
+
+TEST(RealTrackerGap, AnUnplacedBurstLetsAStopIntoItsGapToo) {
+    GapRig r;
+    r.send(tagged(0xAA), TxPolicy{});
+    lorahal::rec().on_tx = [&](size_t n) { if (n == 2) r.send(tagged(0x55), GapRig::urgent()); };
+    ASSERT_TRUE(r.t.serviceTxQueue(esp_timer_get_time()));
+    EXPECT_EQ(r.order().substr(0, 4), "bbSb");
+    EXPECT_EQ(lorahal::rec().packets.size(), 18u);
+}
+
+TEST(RealTrackerGap, TheListenAfterABurstEndsEarlyForAStopOnly) {
+    GapRig r;
+    EXPECT_FALSE(r.t.holdAfterBurst_(400)) << "nothing queued";
+    r.send(tagged(0xAA), TxPolicy{});
+    EXPECT_FALSE(r.t.holdAfterBurst_(400)) << "a burst can wait";
+    TxPolicy later = GapRig::urgent(2'000'000);
+    r.send(tagged(0x55), later);
+    EXPECT_FALSE(r.t.holdAfterBurst_(400)) << "not due before the listen ends";
+    r.send(tagged(0x55), GapRig::urgent());
+    EXPECT_TRUE(r.t.holdAfterBurst_(400));
 }

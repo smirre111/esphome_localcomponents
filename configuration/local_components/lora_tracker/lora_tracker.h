@@ -93,6 +93,11 @@ namespace esphome
     // too, but on the node's uplink, not on its mark — it must leave this false.
     bool     on_mark{false};
 
+    // A STOP. A single urgent copy may go out in a gap of a burst that is already
+    // on the air, and cuts short the listen after one. Priority alone does not
+    // say this: beacons and reply-window frames are Immediate too.
+    bool     urgent{false};
+
     // Whether a node answers this frame, so the hub must hold the channel in RX
     // for responseWindowMs after it — and reserve that span when placing other
     // frames. A broadcast beacon and a ModeTest mark are answered by nobody.
@@ -407,7 +412,9 @@ namespace esphome
       bool    sealCopy_(mac0::WireBurstFrame &frame, const BurstCopy &spec, int cnt);
       void    fireCopy_(mac0::WireBurstFrame &frame, int cnt, int64_t copy_at_us,
                         int64_t stamp_at_us, bool on_mark);
-      void    rxGap_(bool paced, TickType_t *last_wake, TickType_t frequency);
+      void    rxGap_(bool paced, TickType_t *last_wake, TickType_t frequency, int64_t next_copy_us);
+      void    sendUrgentInGap_(int64_t next_copy_us);
+      void    sendGapCopy_(tx_buffer_t *b, int64_t at_us);
 
     public:
 
@@ -444,6 +451,8 @@ namespace esphome
       bool serviceTxQueue(int64_t now_us);
       // The send task's wait between two passes (sendTask).
       void waitForTxWork(int64_t now_us);
+      // The listen after a burst. True: ended early because a STOP is due.
+      bool holdAfterBurst_(uint32_t hold_ms);
       void drainHandoffQueue_();
       // When the scheduler next has something to send. INT64_MAX if idle.
       int64_t nextTxEligibleUs(int64_t now_us) const;

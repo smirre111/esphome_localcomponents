@@ -329,7 +329,10 @@ namespace esphome
       p.supersede_key = this->short_address_;
       p.supersede_gen = this->ctl_cmd_.generation;
       if (this->ctl_is_stop_())
+      {
         p.priority = 0;   // a STOP goes first
+        p.urgent   = true;
+      }
       return p;
     }
 

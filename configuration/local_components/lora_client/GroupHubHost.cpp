@@ -103,10 +103,10 @@ namespace esphome
       }
       bool sendPlaced(uint8_t member, const uint8_t *frame, size_t len, int64_t t0_us,
                       uint32_t skey, uint32_t gen, const mac2::FrameSeal &seal,
-                      bool expects_reply) override
+                      bool expects_reply, bool urgent) override
       {
         LORAListener *l = LORAListener::by_address(member);
-        const bool ok = l != nullptr && l->group_send_placed(frame, len, t0_us, skey, gen, seal, expects_reply);
+        const bool ok = l != nullptr && l->group_send_placed(frame, len, t0_us, skey, gen, seal, expects_reply, urgent);
         // The slot plan, one line per copy: where on the hub clock it is placed, relative to now.
         ESP_LOGI(kGroupTag, "placed copy cmd %u for node %u at +%lld ms (%s)%s", (unsigned) gen,
                  (unsigned) member, (long long) ((t0_us - esp_timer_get_time()) / 1000),

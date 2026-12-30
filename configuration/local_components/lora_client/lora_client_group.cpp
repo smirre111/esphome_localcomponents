@@ -37,7 +37,7 @@ namespace esphome
 
     bool LORAListener::group_send_placed(const uint8_t *frame, size_t len, int64_t t0_us,
                                          uint32_t supersede_key, uint32_t supersede_gen,
-                                         const mac2::FrameSeal &seal, bool expects_reply)
+                                         const mac2::FrameSeal &seal, bool expects_reply, bool urgent)
     {
       if (this->parent_ == nullptr)
         return false;
@@ -49,6 +49,7 @@ namespace esphome
       p.supersede_gen = supersede_gen;
       // The node takes no timing from a group frame, so the mark is not a phase sample.
       p.on_mark = false;
+      p.urgent  = urgent;   // a STOP copy may go into a running burst's gap
       if (!this->mac0_send_(frame, len, p, seal))
         return false;
       this->link_.note_placed_t0(t0_us);
