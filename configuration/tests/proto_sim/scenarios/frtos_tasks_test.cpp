@@ -1017,3 +1017,44 @@ TEST_F(Irq, TheHandlersToleratePartlyWiredFirmware) {
         << "the CAD answer does not go through the dispatcher, so it must "
            "still be posted";
 }
+
+// ---------------------------------------------------------------------------
+// The arrival time of a received frame
+// ---------------------------------------------------------------------------
+
+namespace {
+// The handler ran at 1 000 000 us; the co-processor saw the edge 1600 us before.
+lora_irq_evt_t wokenFrame(bool use) {
+    lora_irq_evt_t evt{};
+    evt.rx_us     = 1'000'000 - 2350;   // the fixed wake correction
+    evt.ulp.use   = use;
+    evt.ulp.edges = 1;
+    evt.ulp.t0_us = 980'000;  evt.ulp.n0 = 5;
+    evt.ulp.t1_us = 1'000'000; evt.ulp.n1 = 2005;
+    evt.ulp.n_edge = 1845;
+    return evt;
+}
+int64_t queuedArrival(DispProbe &disp) {
+    CmdDispatcher::rx_buffer_t *buf = nullptr;
+    if (xQueueReceive(disp.rx_data_queue, &buf, 0) != pdTRUE) return -1;
+    return buf->rx_us;
+}
+}  // namespace
+
+TEST_F(Irq, AFrameIsStampedWithTheCoProcessorsTime) {
+    ASSERT_EQ(disp.init_memory_pool(), ESP_OK);
+    lif.setCmdDispatcher(&disp);
+    loranode::rec().rx_payload = {1, 2, 3, 4};
+    loranode::rec().next_interrupts = LORA_IRQ_FLAG_RX_DONE;
+    serviceDio0Event(wokenFrame(true));
+    EXPECT_EQ(queuedArrival(disp), 1'000'000 - 1600);
+}
+
+TEST_F(Irq, ALogOnlyReadingLeavesTheStampAlone) {
+    ASSERT_EQ(disp.init_memory_pool(), ESP_OK);
+    lif.setCmdDispatcher(&disp);
+    loranode::rec().rx_payload = {1, 2, 3, 4};
+    loranode::rec().next_interrupts = LORA_IRQ_FLAG_RX_DONE;
+    serviceDio0Event(wokenFrame(false));
+    EXPECT_EQ(queuedArrival(disp), 1'000'000 - 2350);
+}

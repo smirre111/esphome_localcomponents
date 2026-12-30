@@ -1084,3 +1084,47 @@ TEST(WakeStamp, OnlyTheEdgeThatWokeTheNodeIsMovedBack) {
     EXPECT_EQ(wakestamp::correct(100000, INT64_MAX), 100000) << "it never slept";
     EXPECT_EQ(wakestamp::correct(100000, -1), 100000);
 }
+
+// The diagnostic build holds the node out of light sleep while it receives, so
+// an arrival time is never taken late by a wake-up.
+TEST_F(Iface, TheDiagnosticBuildStaysAwakeOnlyWhileAReceiveIsOpen) {
+    lif.init();
+    lif.setDiagAwakeRxForTest(true);
+    lif.armTimedRxWindow();
+    ASSERT_NE(lif.rxAwakeLockForTest(), nullptr);
+    EXPECT_EQ(lif.rxAwakeLockForTest()->acquired, 1);
+    lif.armTimedRxWindow();   // re-armed over an open receive: still one hold
+    EXPECT_EQ(lif.rxAwakeLockForTest()->acquired, 1);
+    lif.noteRadioSlept();
+    EXPECT_EQ(lif.rxAwakeLockForTest()->acquired, 0);
+    lif.noteRadioSlept();
+    EXPECT_EQ(lif.rxAwakeLockForTest()->acquired, 0) << "never released twice";
+}
+
+TEST_F(Iface, ANormalBuildTakesNoLockForAFreeRunningWindow) {
+    lif.init();
+    lif.armTimedRxWindow();
+    EXPECT_EQ(lif.rxAwakeLockForTest(), nullptr);
+}
+
+// A beacon window is held awake in every build: its beacon feeds the grid and
+// the clock rate, so its arrival time must not be taken late by a wake-up.
+TEST_F(Iface, ABeaconWindowStaysAwakeInANormalBuild) {
+    lif.init();
+    lif.arm_source_ = Probe::ArmSource::Beacon;
+    lif.armTimedRxWindow();
+    ASSERT_NE(lif.rxAwakeLockForTest(), nullptr);
+    EXPECT_EQ(lif.rxAwakeLockForTest()->acquired, 1);
+    lif.noteRadioSlept();
+    EXPECT_EQ(lif.rxAwakeLockForTest()->acquired, 0);
+}
+
+TEST_F(Iface, AnOwnWindowAfterABeaconWindowIsNotHeld) {
+    lif.init();
+    lif.arm_source_ = Probe::ArmSource::Beacon;
+    lif.armTimedRxWindow();
+    ASSERT_NE(lif.rxAwakeLockForTest(), nullptr);
+    lif.arm_source_ = Probe::ArmSource::Grid;
+    lif.armTimedRxWindow();   // opened over the beacon window
+    EXPECT_EQ(lif.rxAwakeLockForTest()->acquired, 0);
+}
