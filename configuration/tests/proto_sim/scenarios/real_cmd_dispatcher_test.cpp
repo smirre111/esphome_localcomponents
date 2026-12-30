@@ -9345,12 +9345,12 @@ TEST(PhaseRebase, SamplesFollowThePredictionAndAreDroppedIfTheyLeaveTheGuard) {
 // ---------------------------------------------------------------------------
 
 namespace {
-// A settled node: a grid, and two beacons on it, so a rate has been measured.
-void settleOnTwoBeacons(CmdDispatcherTestPeer &disp) {
+// A settled node: a grid, and three beacons on it, so the rate is acquired.
+void settleOnThreeBeacons(CmdDispatcherTestPeer &disp) {
     auto gs = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/900);
     disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
     const gridstate::State truth = disp.gridState();
-    for (uint32_t i = 1; i <= 2; ++i) {
+    for (uint32_t i = 1; i <= 3; ++i) {
         auto b = build_grid_beacon(233 * i, truth.params.beacon_slot, i);
         disp.onReceiveNew(b.data(), static_cast<int>(b.size()),
                           rx_for_truth(truth, 233 * i, (uint32_t) b.size()));
@@ -9385,16 +9385,16 @@ TEST_F(RealNodeFixture, AcquisitionTakesEachBeaconWholeUntilTheRateIsMeasured) {
 
 TEST_F(RealNodeFixture, ASettledNodeTakesOnlyPartOfOneBeaconsError) {
     useSession();
-    settleOnTwoBeacons(disp);
+    settleOnThreeBeacons(disp);
     ASSERT_EQ(disp.clockRatePpbForTest(), 0);
-    EXPECT_NEAR(beaconLate(disp, 699, 3, 500), 250, 2) << "half the offset";
+    EXPECT_NEAR(beaconLate(disp, 932, 3, 500), 250, 2) << "half the offset";
     EXPECT_NEAR(disp.clockRatePpbForTest(), 1430 / 8, 3) << "an eighth of the rate";
 }
 
 TEST_F(RealNodeFixture, ASettledNodeTakesALargeErrorWhole) {
     useSession();
-    settleOnTwoBeacons(disp);
-    EXPECT_NEAR(beaconLate(disp, 699, 3, 5000), 5000, 2);
+    settleOnThreeBeacons(disp);
+    EXPECT_NEAR(beaconLate(disp, 932, 3, 5000), 5000, 2);
     EXPECT_NEAR(disp.clockRatePpbForTest(), 14306, 20);
 }
 
@@ -9410,56 +9410,56 @@ TEST_F(RealNodeFixture, ARateFromStampedFramesCountsAsSettled) {
 
 TEST_F(RealNodeFixture, AnAnchorTakenOnAnUnsettledClockIsReplacedWhole) {
     useSession();
-    settleOnTwoBeacons(disp);
+    settleOnThreeBeacons(disp);
     nodeclock::setSettledForTest(false);
     auto gs = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/950);
     disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
     nodeclock::setSettledForTest(true);
-    EXPECT_NEAR(beaconLate(disp, 699, 3, 1500), 1500, 2);
+    EXPECT_NEAR(beaconLate(disp, 932, 3, 1500), 1500, 2);
 }
 
 TEST_F(RealNodeFixture, TheFirstBeaconAfterANewTimeSyncCorrectsTheOffsetAndNotTheRate) {
     useSession();
-    settleOnTwoBeacons(disp);
+    settleOnThreeBeacons(disp);
     // Stamped, as the hub sends it: the node has a rate span from this frame on.
     auto gs = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/950, timedgrid::kSlotCount,
-                              timedgrid::kSlotPitchUs, 0, kNodeAddr, /*stamp_round=*/466);
+                              timedgrid::kSlotPitchUs, 0, kNodeAddr, /*stamp_round=*/699);
     disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
-    EXPECT_NEAR(beaconLate(disp, 699, 3, 1200), 1200, 2) << "the anchor rested on one frame";
+    EXPECT_NEAR(beaconLate(disp, 932, 3, 1200), 1200, 2) << "the anchor rested on one frame";
     EXPECT_EQ(disp.clockRatePpbForTest(), 0) << "that frame's error is not clock drift";
-    EXPECT_NEAR(beaconLate(disp, 932, 4, 500), 250, 2) << "from then on it tracks again";
+    EXPECT_NEAR(beaconLate(disp, 1165, 4, 500), 250, 2) << "from then on it tracks again";
     EXPECT_NEAR(disp.clockRatePpbForTest(), 1430 / 8, 3);
 }
 
 TEST_F(RealNodeFixture, TheSamplesMoveWithTheAnchorTheFirstBeaconCorrects) {
     useSession();
-    settleOnTwoBeacons(disp);
+    settleOnThreeBeacons(disp);
     auto gs = build_grid_sync(/*enable=*/true, /*slot=*/4, /*msgid=*/950);
     disp.onReceiveNew(gs.data(), static_cast<int>(gs.size()));
-    auto f = pack_stamped_sysop(951, 600, 463'000);
-    const int64_t rx = gridstate::t0ForHubInstantUs(disp.gridState(), 600, 463'000) + 1200
+    auto f = pack_stamped_sysop(951, 850, 463'000);
+    const int64_t rx = gridstate::t0ForHubInstantUs(disp.gridState(), 850, 463'000) + 1200
                      + (int64_t) loratiming::t0ToRxDoneUs((uint32_t) f.size());
     disp.onReceiveNew(f.data(), static_cast<int>(f.size()), rx);
     ASSERT_EQ(disp.phaseStats().n, 1u);
-    beaconLate(disp, 699, 3, 1200);
+    beaconLate(disp, 932, 3, 1200);
     EXPECT_NEAR(disp.phaseStats().min_us, 0, 5) << "the earlier sample is on the corrected anchor";
 }
 
 TEST_F(RealNodeFixture, TheOffsetOneBeaconLeftBehindIsNotTakenForDriftByTheNext) {
     useSession();
-    settleOnTwoBeacons(disp);
-    beaconLate(disp, 699, 3, 1500);                       // half taken: 750 us stay behind
+    settleOnThreeBeacons(disp);
+    beaconLate(disp, 932, 3, 1500);                       // half taken: 750 us stay behind
     ASSERT_NEAR(disp.clockRatePpbForTest(), 4292 / 8, 3);
     // The same hub as before, 1500 us late: the node's mark has since moved 750 + 187 us.
-    beaconLate(disp, 932, 4, 563);
+    beaconLate(disp, 1165, 4, 563);
     EXPECT_NEAR(disp.clockRatePpbForTest(), 536 - 535 / 8, 5) << "563 - 750 left behind is drift the other way";
 }
 
 TEST_F(RealNodeFixture, ALargeErrorAfterAHalfStepDoesNotOvershootTheRate) {
     useSession();
-    settleOnTwoBeacons(disp);
-    beaconLate(disp, 699, 3, 1500);
-    beaconLate(disp, 932, 4, 2500);
+    settleOnThreeBeacons(disp);
+    beaconLate(disp, 932, 3, 1500);
+    beaconLate(disp, 1165, 4, 2500);
     EXPECT_NEAR(disp.clockRatePpbForTest(), 536 + 5007, 10) << "750 of the 2500 us were already known";
 }
 
