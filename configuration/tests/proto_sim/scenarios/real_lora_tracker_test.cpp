@@ -1205,6 +1205,25 @@ TEST(RealTrackerDefer, APlacedFrameReservesTheChannelBeforeItIsSent) {
         << "and it is still one of this slot's marks";
 }
 
+// Measured 2026-12-30 (traffic run): 22 marks left 3.5 to 4.2 ms late. The mark
+// chosen was nearer than the preamble plus the time to prepare and stamp a copy.
+TEST(RealTrackerDefer, AMarkTooCloseToPrepareIsLeftForTheNextRound) {
+    lorahal::rec().reset();
+    proto_sim_timer_reset();
+    DeferProbe t;
+    t.init();
+    t.startGrid();
+    constexpr uint8_t kSlot = 1;
+    const int64_t mark = t.nextT0ForSlotUs(kSlot, t.gridAnchorUs() + 1'000'000);
+    const int64_t lead = txqueue::kPrepareLeadUs + (int64_t) loratiming::kDownlinkPreambleToT0Us;
+
+    EXPECT_EQ(t.nextClearT0ForSlotUs(kSlot, mark - lead, 1, 44, false), mark)
+        << "just enough time: its fire instant is a prepare lead away";
+    EXPECT_EQ(t.nextClearT0ForSlotUs(kSlot, mark - lead + 1, 1, 44, false),
+              mark + (int64_t) timedgrid::kRoundUs)
+        << "one microsecond less: the copy would leave after its instant";
+}
+
 // ---------------------------------------------------------------------------
 // Around a beacon. Measured 2026-09-15 on node 2 (fw 1.0.76, hub 2097467): at one
 // beacon two of node 2's marks were never sent, at the next one mark left
@@ -2608,4 +2627,51 @@ TEST(RealTrackerPriority, AnIdleSendTaskWaitsAtTheLowPriority) {
     proto_sim_on_block = nullptr;
     ASSERT_EQ(g_prio.size(), 1u);
     EXPECT_EQ(g_prio[0], 1u);
+}
+
+// Measured 2026-12-30 16:43:35: node 2's TimeSync, placed 1.3 s out, left 734 ms
+// late behind node 1's warm-up START burst, accepted 130 ms after it.
+TEST(RealTrackerBurstHold, AnUnplacedBurstLetsAnEarlierPlacedFrameGoOnItsInstant) {
+    lorahal::rec().reset();
+    proto_sim_timer_reset();
+    DeferProbe t;
+    t.init();
+    t.startGrid();
+    const int64_t a = t.gridAnchorUs();
+    proto_sim_timer_set_now_us(a);
+    auto frame = packedOperationFrame();
+    TxPolicy one;
+    one.copies      = 1;
+    one.earliest_us = loratiming::fireInstantUs(t.nextT0ForSlotUs(1, a + 1'000'000), 0);
+    ASSERT_TRUE(t.send(frame.data(), frame.size(), one));
+    ASSERT_TRUE(t.send(frame.data(), frame.size(), TxPolicy{}));
+
+    EXPECT_FALSE(t.serviceTxQueue(a)) << "the burst would be on the air at the mark";
+    EXPECT_TRUE(lorahal::rec().packets.empty());
+    proto_sim_timer_set_now_us(one.earliest_us - 15'000);
+    ASSERT_TRUE(t.serviceTxQueue(one.earliest_us - 15'000));
+    EXPECT_EQ(lorahal::rec().packets.size(), 1u) << "the placed copy first";
+    ASSERT_TRUE(t.serviceTxQueue(one.earliest_us + 100'000));
+    EXPECT_GT(lorahal::rec().packets.size(), 2u) << "then the burst";
+}
+
+TEST(RealTrackerBurstHold, AnUrgentBurstGoesNowAndDoesNotWaitOutAListenWindow) {
+    lorahal::rec().reset();
+    proto_sim_timer_reset();
+    DeferProbe t;
+    t.init();
+    t.startGrid();
+    const int64_t a = t.gridAnchorUs();
+    proto_sim_timer_set_now_us(a);
+    t.reserveListen(18, a, a + 3'000'000);
+    auto frame = packedOperationFrame();
+    TxPolicy one;
+    one.copies      = 1;
+    one.earliest_us = a + 500'000;
+    ASSERT_TRUE(t.send(frame.data(), frame.size(), one));
+    TxPolicy stop;
+    stop.priority = 0;
+    ASSERT_TRUE(t.send(frame.data(), frame.size(), stop));
+    ASSERT_TRUE(t.serviceTxQueue(a));
+    EXPECT_GT(lorahal::rec().packets.size(), 1u);
 }

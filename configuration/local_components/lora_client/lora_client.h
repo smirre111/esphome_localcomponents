@@ -1611,6 +1611,7 @@ namespace esphome
       static constexpr uint32_t kAckListenMs       = 3000;
 
       bool     encode_ctl_(const DeliveryRequest::FrameFn &frame);   // the cover/sys op's payload
+      bool ctl_is_stop_() const;
       void send_stop_now_(const MacFrame &f);
       void     place_ctl_(const MacFrame &f, const DeliveryAttempt &a);
       // Send a tracked system operation (e.g. CMD_OTA) through the same

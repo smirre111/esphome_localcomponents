@@ -296,3 +296,57 @@ TEST(SupersedeTable, AFullTableFailsTowardsSending) {
         << "an unrecorded key must still be transmitted";
     EXPECT_FALSE(t.isCurrent(1, 1)) << "the recorded ones still work";
 }
+
+// ---------------------------------------------------------------------------
+// An unplaced burst waits for the placed frames queued before it. Measured
+// 2026-12-30: placed frames left 0.2 to 1.7 s late behind bursts accepted
+// after them.
+// ---------------------------------------------------------------------------
+namespace {
+constexpr int64_t kAir  = 1'900'000;   // a 17-copy burst and its response window
+constexpr int64_t kLead = 15'000;
+uint8_t popAt(Queue &q, int64_t now) {
+    int64_t at = 0;
+    return q.popDue(now, kLead, at);
+}
+}  // namespace
+
+TEST(TxQueueBurstHold, ABurstWaitsForAnEarlierPlacedFrameDueWhileItWouldBeOnAir) {
+    Queue q;
+    ASSERT_TRUE(q.push(1, 1'300'000, Priority::Normal));
+    ASSERT_TRUE(q.push(2, 0, Priority::Normal, kAir));
+    EXPECT_EQ(popAt(q, 0), kInvalidSlot) << "the placed one is not due, the burst would run over it";
+    EXPECT_EQ(q.nextEligibleUs(0), 1'300'000) << "a held burst must not keep the task spinning";
+    EXPECT_EQ(popAt(q, 1'300'000 - kLead), 1);
+    EXPECT_EQ(popAt(q, 1'300'000), 2) << "then the burst";
+}
+
+TEST(TxQueueBurstHold, APlacedFrameBeyondTheBurstOrQueuedLaterHoldsNothing) {
+    Queue q;
+    ASSERT_TRUE(q.push(1, kAir, Priority::Normal));
+    ASSERT_TRUE(q.push(2, 0, Priority::Normal, kAir));
+    EXPECT_EQ(popAt(q, 0), 2) << "the burst is over when the placed frame is due";
+
+    Queue r;
+    ASSERT_TRUE(r.push(1, 0, Priority::Normal, kAir));
+    ASSERT_TRUE(r.push(2, 1'000'000, Priority::Normal));
+    EXPECT_EQ(popAt(r, 0), 1) << "queued after the burst: only earlier frames count, so none can starve it";
+}
+
+TEST(TxQueueBurstHold, AnUrgentBurstNeverWaitsAndGoesAheadOfAHeldOne) {
+    Queue q;
+    ASSERT_TRUE(q.push(1, 500'000, Priority::Normal));
+    ASSERT_TRUE(q.push(2, 0, Priority::Normal, kAir));
+    ASSERT_TRUE(q.push(3, 0, Priority::Immediate, kAir));
+    EXPECT_EQ(popAt(q, 0), 3);
+}
+
+TEST(TxQueueBurstHold, ALaterBurstDoesNotPassAHeldOneButASingleCopyMay) {
+    Queue q;
+    ASSERT_TRUE(q.push(1, 1'700'000, Priority::Normal));
+    ASSERT_TRUE(q.push(2, 0, Priority::Normal, kAir));
+    ASSERT_TRUE(q.push(3, 0, Priority::Normal, 1'000'000));   // short enough to fit
+    EXPECT_EQ(popAt(q, 0), kInvalidSlot) << "bursts keep their order";
+    ASSERT_TRUE(q.push(4, 0, Priority::Normal));              // one copy
+    EXPECT_EQ(popAt(q, 0), 4);
+}

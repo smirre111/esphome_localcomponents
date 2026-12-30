@@ -97,12 +97,16 @@ namespace esphome
     // any other gets a burst, which starts at once anyway. The same sealed frame as the one
     // that follows, so the node runs it once. Nothing is booked for it: the command's ack,
     // retries and timing are those of the frame that follows.
+    bool LORAListener::ctl_is_stop_() const
+    {
+      return this->ctl_cmd_.kind == TrackedOpKind::COVER &&
+             this->ctl_cmd_.covop_case == LORA_COVER_OPERATION__COVOP_OPERATION &&
+             this->ctl_cmd_.operation == COV_OPERATION__CMD_STOP;
+    }
+
     void LORAListener::send_stop_now_(const MacFrame &f)
     {
-      const bool stop = this->ctl_cmd_.kind == TrackedOpKind::COVER &&
-                        this->ctl_cmd_.covop_case == LORA_COVER_OPERATION__COVOP_OPERATION &&
-                        this->ctl_cmd_.operation == COV_OPERATION__CMD_STOP;
-      if (!stop || !this->grid_aligned_ || this->parent_ == nullptr || !this->parent_->gridStarted())
+      if (!this->ctl_is_stop_() || !this->grid_aligned_ || this->parent_ == nullptr || !this->parent_->gridStarted())
         return;
       TxPolicy p      = this->tracked_op_policy_();
       p.copies        = 1;
@@ -324,6 +328,8 @@ namespace esphome
       TxPolicy p;
       p.supersede_key = this->short_address_;
       p.supersede_gen = this->ctl_cmd_.generation;
+      if (this->ctl_is_stop_())
+        p.priority = 0;   // a STOP goes first
       return p;
     }
 

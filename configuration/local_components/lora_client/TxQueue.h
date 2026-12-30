@@ -77,6 +77,7 @@ struct Entry
     Priority priority{Priority::Normal};
     uint32_t seq{0};               // insertion order; the stable tiebreak
     bool     used{false};
+    int64_t  air_us{0};            // an unplaced BURST's time on the channel; 0 = anything else
 };
 
 class Queue
@@ -96,13 +97,13 @@ class Queue
     // Returns false when full. The caller keeps its buffer and can retry or
     // drop with a log — silently discarding a downlink is how a command
     // disappears with no trace.
-    bool push(uint8_t slot, int64_t earliest_us, Priority priority)
+    bool push(uint8_t slot, int64_t earliest_us, Priority priority, int64_t air_us = 0)
     {
         if (slot == kInvalidSlot) return false;
         for (uint8_t i = 0; i < kMaxEntries; ++i)
         {
             if (entries_[i].used) continue;
-            entries_[i] = Entry{slot, earliest_us, priority, this->next_seq_++, true};
+            entries_[i] = Entry{slot, earliest_us, priority, this->next_seq_++, true, air_us};
             this->count_++;
             return true;
         }
@@ -140,7 +141,7 @@ class Queue
         for (uint8_t i = 0; i < kMaxEntries; ++i)
         {
             const Entry &e = entries_[i];
-            if (!e.used || e.earliest_us > now_us + lead_us) continue;
+            if (!e.used || e.earliest_us > now_us + lead_us || held_(e, now_us)) continue;
             if (best < 0 || better_(e, entries_[best])) best = (int8_t) i;
         }
         if (best < 0) return kInvalidSlot;
@@ -161,7 +162,9 @@ class Queue
         for (uint8_t i = 0; i < kMaxEntries; ++i)
         {
             const Entry &e = entries_[i];
-            if (!e.used) continue;
+            // A held burst becomes eligible when the frame it waits for has
+            // gone, and that frame's own instant is the wake.
+            if (!e.used || held_(e, now_us)) continue;
             if (e.earliest_us <= now_us) return now_us;
             if (e.earliest_us < soonest) soonest = e.earliest_us;
         }
@@ -175,6 +178,22 @@ class Queue
     }
 
   private:
+    // An unplaced burst waits for the placed frames queued BEFORE it that fall
+    // due while it would be on the air, and a later burst does not pass it.
+    // Only frames already queued count, so nothing can hold a burst for ever.
+    // An urgent one (Immediate, a STOP) never waits.
+    bool held_(const Entry &e, int64_t now_us) const
+    {
+        if (e.air_us <= 0 || e.priority == Priority::Immediate) return false;
+        for (const Entry &o : entries_)
+        {
+            if (!o.used || o.seq >= e.seq) continue;
+            if (o.earliest_us > 0 && o.earliest_us < now_us + e.air_us) return true;
+            if (held_(o, now_us)) return true;
+        }
+        return false;
+    }
+
     // Priority first, then insertion order. Never `earliest_us`: two frames
     // that became eligible in the same instant must still go out in the order
     // they were built.

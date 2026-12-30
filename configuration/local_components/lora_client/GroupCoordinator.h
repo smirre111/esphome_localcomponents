@@ -86,7 +86,7 @@ namespace esphome
       // copies of the same room command follow and the replies come after them).
       virtual bool sendBurst(const uint8_t *frame, size_t len, uint32_t supersede_key,
                              uint32_t supersede_gen, const mac2::FrameSeal &seal,
-                             bool expects_reply) = 0;
+                             bool expects_reply, bool urgent) = 0;   // urgent: a STOP
       virtual bool sendPlaced(uint8_t member, const uint8_t *frame, size_t len, int64_t t0_us,
                               uint32_t supersede_key, uint32_t supersede_gen,
                               const mac2::FrameSeal &seal, bool expects_reply) = 0;

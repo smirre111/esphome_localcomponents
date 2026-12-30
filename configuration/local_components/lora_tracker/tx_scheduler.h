@@ -36,9 +36,9 @@ namespace esphome
       static constexpr size_t kMaxReservations = 12;
 
       // ---- the order (send task only) ----
-      bool    push(uint8_t slot, int64_t earliest_us, txqueue::Priority priority)
+      bool    push(uint8_t slot, int64_t earliest_us, txqueue::Priority priority, int64_t air_us = 0)
       {
-        return this->queue_.push(slot, earliest_us, priority);
+        return this->queue_.push(slot, earliest_us, priority, air_us);
       }
       uint8_t pop_due(int64_t now_us, int64_t lead_us, int64_t &earliest_us_out)
       {

@@ -541,7 +541,14 @@ namespace esphome
           : (rx_buffer->tx_priority >= 2) ? txqueue::Priority::Background
                                           : txqueue::Priority::Normal;
 
-        if (!this->sched_.push(slot, rx_buffer->tx_earliest_us, prio))
+        // An unplaced burst tells the queue how long it would hold the channel.
+        int64_t air_us = 0;
+        if (rx_buffer->tx_earliest_us == 0 && rx_buffer->tx_copies != 1)
+          air_us = this->burstEndUs_(0, rx_buffer->tx_copies, rx_buffer->tx_stride_ms,
+                                     this->onAirLen_(rx_buffer->length, rx_buffer->tx_fire_stamp != 0),
+                                     rx_buffer->tx_expects_reply != 0);
+
+        if (!this->sched_.push(slot, rx_buffer->tx_earliest_us, prio, air_us))
         {
           // The scheduler is full. Refuse loudly and return the buffer — the
           // alternative, silently sending it out of order, would defeat the
@@ -960,7 +967,11 @@ namespace esphome
       if (!this->grid_.started())
         return now_us;
 
-      int64_t t0 = this->nextT0ForSlotUs(slot, now_us);
+      // A mark is only usable if the frame can still be prepared and sent on it:
+      // its preamble starts before T0, and the copy is stamped and written a
+      // prepare lead before that.
+      const int64_t reachable_us = now_us + kPrepareLeadUs + (int64_t) loratiming::kDownlinkPreambleToT0Us;
+      int64_t t0 = this->nextT0ForSlotUs(slot, reachable_us);
       const auto span_of = [&](int64_t mark, int64_t *start, int64_t *end) {
         const int64_t fire = loratiming::fireInstantUs(mark, 0);
         // The node listens from a guard before T0: another frame starting inside
@@ -992,7 +1003,8 @@ namespace esphome
     TxPolicy LORATracker::deferPastListen_(const TxPolicy &in, size_t len) const
     {
       TxPolicy p = in;
-      if (p.copies == 1 || p.earliest_us != 0)
+      // An urgent frame (a STOP) goes now, window or not.
+      if (p.copies == 1 || p.earliest_us != 0 || p.priority == 0)
         return p;
       const int64_t now_us = esp_timer_get_time();
       const int64_t dur_us =

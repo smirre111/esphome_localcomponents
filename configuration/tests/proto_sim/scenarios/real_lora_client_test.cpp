@@ -13061,6 +13061,8 @@ TEST(StopNow, AStopToANodeOnTheGridIsAlsoSentAtOnce) {
     EXPECT_EQ(h.tracker.sent_copies[0], 1) << "one copy, at once";
     EXPECT_LT(h.tracker.sent_earliest_us[0], now + 100'000);
     EXPECT_GT(h.tracker.sent_earliest_us[1], h.tracker.sent_earliest_us[0]) << "the command as usual follows";
+    EXPECT_EQ(h.tracker.sent_policy[0].priority, 0) << "a STOP goes first";
+    EXPECT_EQ(h.tracker.sent_policy[1].priority, 0) << "its burst too";
     const auto frames = h.radio.hub_to_node_frames();
     ASSERT_EQ(frames.size(), 2u);
     // Only the on-slot flag (byte 1) and so the tag differ: same counter, same body, so
@@ -13076,6 +13078,7 @@ TEST(StopNow, AMoveIsNotSentAtOnce) {
     onGrid(h);
     h.rol.send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, COV_OPERATION__CMD_OPEN, 0.0f);
     EXPECT_EQ(h.tracker.sent_copies.size(), 1u);
+    EXPECT_EQ(h.tracker.sent_policy[0].priority, 1) << "a move takes its turn";
 }
 
 TEST(StopNow, ANodeOffTheGridGetsItsBurstOnly) {

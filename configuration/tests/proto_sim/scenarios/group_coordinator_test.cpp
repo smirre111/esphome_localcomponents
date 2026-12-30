@@ -46,6 +46,7 @@ struct Sent {
     mac2::FrameSeal seal;
     GroupCommand cmd;
     bool expects_reply{true};
+    bool urgent{false};
 };
 
 struct FakeHost : GroupHost {
@@ -88,8 +89,8 @@ struct FakeHost : GroupHost {
         return base + k * timedgrid::kRoundUs;
     }
     bool sendBurst(const uint8_t *f, size_t n, uint32_t sk, uint32_t g, const mac2::FrameSeal &s,
-                   bool expects_reply) override {
-        Sent x; x.kind = Sent::Burst; x.bytes.assign(f, f + n); x.skey = sk; x.gen = g; x.seal = s;
+                   bool expects_reply, bool urgent) override {
+        Sent x; x.kind = Sent::Burst; x.urgent = urgent; x.bytes.assign(f, f + n); x.skey = sk; x.gen = g; x.seal = s;
         x.expects_reply = expects_reply;
         sent.push_back(x);
         return accept;
@@ -887,4 +888,18 @@ TEST_F(Rig, AMoveWaitsLongerForItsAckThanAStop) {
     EXPECT_GE(move_wait - stop_wait, kMoveFallbackGraceUs - kFallbackGraceUs - 1'000)
         << "a move waits the longer grace, a STOP the short one";
     EXPECT_GT(kMoveFallbackGraceUs, kFallbackGraceUs);
+}
+
+TEST_F(Rig, ARoomStopBurstIsUrgentAndARoomMoveIsNot) {
+    host.members[17] = mode_a();
+    host.members[18] = mode_a();
+    coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_OPEN});
+    ASSERT_EQ(host.count(Sent::Burst), 1);
+    for (const Sent &x : host.sent)
+        if (x.kind == Sent::Burst) EXPECT_FALSE(x.urgent);
+    host.sent.clear();
+    coord.command(kRoom, GroupCommand{false, 0, COV_OPERATION__CMD_STOP});
+    ASSERT_EQ(host.count(Sent::Burst), 1);
+    for (const Sent &x : host.sent)
+        if (x.kind == Sent::Burst) EXPECT_TRUE(x.urgent);
 }

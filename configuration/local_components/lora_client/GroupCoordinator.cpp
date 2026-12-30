@@ -313,7 +313,7 @@ namespace esphome
       // Copies of the same command follow: no response window after the burst.
       const bool placed_follow = w.plan.placed > 0;
       const bool ok = this->host_.sendBurst(w.frame.data(), w.frame.size(), w.skey(), r.cmd_id, w.seal,
-                                            /*expects_reply=*/!placed_follow);
+                                            /*expects_reply=*/!placed_follow, /*urgent=*/w.stop);
       for (size_t i = 0; i < w.addrs.size(); ++i)
         if (w.plan.disp[i] == groupplan::Disp::Burst)
           r.members[i].queued = ok;

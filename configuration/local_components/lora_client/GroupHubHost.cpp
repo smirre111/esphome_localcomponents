@@ -86,7 +86,7 @@ namespace esphome
       }
 
       bool sendBurst(const uint8_t *frame, size_t len, uint32_t skey, uint32_t gen,
-                     const mac2::FrameSeal &seal, bool expects_reply) override
+                     const mac2::FrameSeal &seal, bool expects_reply, bool urgent) override
       {
         if (this->tracker == nullptr)
           return false;
@@ -95,6 +95,8 @@ namespace esphome
         p.supersede_gen = gen;
         p.on_mark       = false;
         p.expects_reply = expects_reply;
+        if (urgent)
+          p.priority = 0;   // a STOP goes first
         p.sealer        = seal.sealed ? &mac2::LinkSecurity::copySealerV1 : nullptr;
         p.seal_binding  = seal.binding();
         return this->tracker->send(const_cast<uint8_t *>(frame), len, p);
