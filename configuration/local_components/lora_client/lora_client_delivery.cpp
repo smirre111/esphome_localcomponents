@@ -6,7 +6,6 @@
 // moved verbatim. Loop task only (docs/threading-model.md).
 #include "lora_client_internal.h"
 #include "CmdIdSource.h"
-#include "esphome/components/lora_client/GroupCoordinator.h"   // kImmediateLeadUs
 
 namespace esphome
 {
@@ -111,7 +110,7 @@ namespace esphome
       TxPolicy p      = this->tracked_op_policy_();
       p.copies        = 1;
       p.expects_reply = false;
-      p.earliest_us   = loratiming::fireInstantUs(esp_timer_get_time() + kImmediateLeadUs, 0);
+      p.earliest_us   = 0;   // at once: in a burst gap, any lead is gap lost
       p.on_mark       = false;
       this->mac0_send_(f.bytes.data(), f.bytes.size(), p, f.seal);
     }
@@ -174,6 +173,12 @@ namespace esphome
         this->set_command_failed_(false);
       ESP_LOGI(TAG, "[%s] Tracked op acknowledged (ack_msg_id=%u)", this->get_name().c_str(),
                (unsigned) ack_fcnt);
+      // The mode probe's answer: the ack's PhaseReport, taken before this.
+      if (this->ctl_cmd_.quiet)
+        ESP_LOGI(TAG, "[%s] Mode B: the node says: report present %d, timed %d, demotion reason %u",
+                 this->get_name().c_str(), (int) this->link_.have_phase_report(),
+                 (int) this->link_.belief().node_timed_rx,
+                 (unsigned) this->link_.belief().node_demotion);
       if (this->ctl().mark_us != 0)
         this->record_ack_latency_();
       // The nightly sleep takes effect on the hub only now: the node has heard it.
@@ -281,7 +286,8 @@ namespace esphome
       // comes from the hub-wide counter, so it is also the command's cmd_id in
       // the one ordering every node applies (CmdIdSource.h); per node it still
       // only grows, which is all the supersede table needs.
-      this->ctl_cmd_.generation = c.forced_cmd_id != 0 ? c.forced_cmd_id : next_cmd_id();
+      this->ctl_cmd_.tx_gen     = next_cmd_id();
+      this->ctl_cmd_.generation = c.forced_cmd_id != 0 ? c.forced_cmd_id : this->ctl_cmd_.tx_gen;
       this->ctl_cmd_.floor_fcnt   = c.is_cover ? c.floor_fcnt : 0;
       this->ctl_cmd_.keep_session = (c.is_cover && c.keep_session) || c.quiet;
       this->ctl_cmd_.quiet        = c.quiet;
@@ -338,7 +344,7 @@ namespace esphome
     {
       TxPolicy p;
       p.supersede_key = this->short_address_;
-      p.supersede_gen = this->ctl_cmd_.generation;
+      p.supersede_gen = this->ctl_cmd_.tx_gen;
       if (this->ctl_is_stop_())
       {
         p.priority = 0;   // a STOP goes first

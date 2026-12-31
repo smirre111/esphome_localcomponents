@@ -44,12 +44,19 @@ inline void portENTER_CRITICAL(portMUX_TYPE& mux)  { (void)mux; }
 inline void portEXIT_CRITICAL(portMUX_TYPE& mux)   { (void)mux; }
 // Lets a test look at the caller's state (its priority) where it would block.
 inline std::function<void()> proto_sim_on_block;
-inline void vTaskDelay(TickType_t)                  { if (proto_sim_on_block) proto_sim_on_block(); }
+// A test that needs delays to take time sets these (none by default).
+inline std::function<void(TickType_t)> proto_sim_on_delay;
+inline std::function<void(TickType_t)> proto_sim_on_delay_until;   // the wake tick
+inline void vTaskDelay(TickType_t ticks) {
+    if (proto_sim_on_delay) proto_sim_on_delay(ticks);
+    if (proto_sim_on_block) proto_sim_on_block();
+}
 // Absolute-deadline delay. The host has no scheduler to block on, so this
 // only advances the caller's wake-time bookkeeping, which is what the
 // tracker's burst loop reads back.
 inline void vTaskDelayUntil(TickType_t* prev_wake, TickType_t increment) {
     if (prev_wake) *prev_wake += increment;
+    if (prev_wake && proto_sim_on_delay_until) proto_sim_on_delay_until(*prev_wake);
 }
 
 // Queue — back-store is std::deque<std::vector<uint8_t>>. Items are

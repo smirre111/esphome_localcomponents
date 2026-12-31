@@ -2792,3 +2792,120 @@ TEST(RealTrackerGap, TheListenAfterABurstEndsEarlyForAStopOnly) {
     r.send(tagged(0x55), GapRig::urgent());
     EXPECT_TRUE(r.t.holdAfterBurst_(400));
 }
+
+// ---------------------------------------------------------------------------
+// The same gap with real air times and the 88 ms stride (review 2026-12-31 F1):
+// copies take their time on air, delays take theirs, frames are wire v1.
+// ---------------------------------------------------------------------------
+namespace {
+constexpr uint8_t  kBurstDst = 7, kStopDst = 9;
+constexpr int64_t  kStrideUs = 88'000;
+
+// `on_air` bytes once stamped; the STAMP extension is 6 of them.
+std::vector<uint8_t> framed(uint8_t dst, size_t on_air) {
+    return v1Frame(dst, 0, 42, macwire::Auth::None, std::vector<uint8_t>(on_air - 18, 0x11));
+}
+
+struct AirRig {
+    DeferProbe t;
+    int64_t first_end_us = 0;
+    std::function<void(size_t)> during;
+    AirRig() {
+        lorahal::rec().reset();
+        proto_sim_timer_reset();
+        proto_sim_timer_set_now_us(kBase);
+        t.init();
+        t.startGrid();
+        lorahal::rec().on_tx = [this](size_t n) {
+            if (during) during(n);
+            proto_sim_timer_advance_us(loratiming::downlinkTimeOnAirUs(
+                (uint32_t) lorahal::rec().packets.back().size()));
+            if (n == 1) first_end_us = esp_timer_get_time();
+        };
+        proto_sim_on_delay = [](TickType_t ms) { proto_sim_timer_advance_us((int64_t) ms * 1000); };
+        // The shim's tick count starts at 0: the burst's copy 0 end.
+        proto_sim_on_delay_until = [this](TickType_t wake_ms) {
+            const int64_t at = first_end_us + (int64_t) wake_ms * 1000;
+            if (at > esp_timer_get_time()) proto_sim_timer_set_now_us(at);
+        };
+    }
+    ~AirRig() {
+        lorahal::rec().on_tx = nullptr;
+        proto_sim_on_delay = nullptr;
+        proto_sim_on_delay_until = nullptr;
+    }
+    void send(std::vector<uint8_t> f, const TxPolicy &p) { ASSERT_TRUE(t.send(f.data(), f.size(), p)); }
+    static TxPolicy stop() {
+        TxPolicy p;
+        p.copies     = 1;
+        p.priority   = 0;
+        p.urgent     = true;
+        p.fire_stamp = true;
+        return p;
+    }
+    // A 5-copy burst of `on_air` bytes (placed or not) with `s` queued during copy 1.
+    void burst(size_t on_air, bool placed, const std::vector<uint8_t> &s) {
+        TxPolicy b;
+        b.copies     = 5;
+        b.stride_ms  = 88;
+        b.fire_stamp = true;
+        if (placed) b.earliest_us = kBase + 100'000;
+        send(framed(kBurstDst, on_air), b);
+        during = [this, s](size_t n) { if (n == 2) send(s, stop()); };
+        if (placed) proto_sim_timer_set_now_us(kBase + 90'000);
+        ASSERT_TRUE(t.serviceTxQueue(esp_timer_get_time()));
+        while (t.serviceTxQueue(esp_timer_get_time())) {}
+    }
+    std::string order() const {
+        std::string o;
+        for (const auto &p : lorahal::rec().packets) o += p[2] == kBurstDst ? 'b' : p[2] == kStopDst ? 'S' : '?';
+        return o;
+    }
+    // Start-to-start spacing of burst copy `k` from copy 0.
+    std::vector<int64_t> burstTimes() const {
+        std::vector<int64_t> v;
+        for (size_t i = 0; i < lorahal::rec().packets.size(); ++i)
+            if (lorahal::rec().packets[i][2] == kBurstDst) v.push_back(lorahal::rec().tx_us[i]);
+        return v;
+    }
+    bool stamped(size_t i) const { return (lorahal::rec().packets.at(i)[1] & macwire::kFlagStamped) != 0; }
+};
+}  // namespace
+
+// The sizes on the air: a cover STOP is 45 B stamped (39 B as a gap copy), most
+// burst frames 40-44 B, a GridSync up to 61 B. 70 B is close to the limit: the
+// next copy is then released late and has to keep its instant all the same.
+TEST(RealTrackerGapAir, AStopFitsBehindTheUsualFramesWhenPlaced) {
+    for (size_t len : {44u, 45u, 57u, 61u, 70u}) {
+        AirRig r;
+        r.burst(len, true, framed(kStopDst, 45));
+        ASSERT_EQ(r.order(), "bbSbbb") << len;
+        const auto at = r.burstTimes();
+        for (size_t k = 1; k < at.size(); ++k)
+            EXPECT_EQ(at[k] - at[0], (int64_t) k * kStrideUs) << len << " copy " << k;
+        EXPECT_FALSE(r.stamped(2)) << "a gap copy carries no stamp";
+        EXPECT_TRUE(r.stamped(3)) << "the burst's own copies still do";
+        // Off the air before the next copy starts.
+        EXPECT_LT(lorahal::rec().tx_us[2] + loratiming::downlinkTimeOnAirUs(
+                      (uint32_t) lorahal::rec().packets[2].size()),
+                  lorahal::rec().tx_us[3]) << len;
+    }
+}
+
+TEST(RealTrackerGapAir, AStopFitsBehindTheUsualFramesWhenUnplaced) {
+    for (size_t len : {45u, 61u}) {
+        AirRig r;
+        r.burst(len, false, framed(kStopDst, 45));
+        ASSERT_EQ(r.order(), "bbSbbb") << len;
+        const auto at = r.burstTimes();
+        for (size_t k = 2; k < at.size(); ++k)
+            EXPECT_NEAR(at[k] - at[k - 1], kStrideUs, 1'000) << len << " copy " << k;
+    }
+}
+
+TEST(RealTrackerGapAir, ALongFrameStillWaitsForTheBurstToEnd) {
+    AirRig r;
+    r.burst(95, true, framed(kStopDst, 45));
+    EXPECT_EQ(r.order(), "bbbbbS");
+}
+

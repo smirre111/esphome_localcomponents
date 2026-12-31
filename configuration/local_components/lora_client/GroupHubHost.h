@@ -46,6 +46,8 @@ namespace esphome
       // Sends the unicast fallbacks that are due. Called from the listeners' interval;
       // idempotent, cheap when nothing is pending.
       void tick();
+      // A room command whose unicast fallback for this node may still come.
+      bool has_pending(uint8_t addr) const;
       void clearForTest();
 
 

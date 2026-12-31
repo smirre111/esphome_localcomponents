@@ -552,7 +552,7 @@ namespace esphome
         int64_t gap_air_us = 0;
         if (rx_buffer->tx_urgent != 0 && rx_buffer->tx_copies == 1)
           gap_air_us = loratiming::downlinkTimeOnAirUs(
-              this->onAirLen_(rx_buffer->length, rx_buffer->tx_fire_stamp != 0));
+              this->onAirLen_(rx_buffer->length, false));   // a gap copy is unstamped
 
         if (!this->sched_.push(slot, rx_buffer->tx_earliest_us, prio, air_us, gap_air_us))
         {
@@ -657,18 +657,19 @@ namespace esphome
     // later gap or the burst's end.
     void LORATracker::sendUrgentInGap_(int64_t next_copy_us)
     {
-      const int64_t deadline_us = next_copy_us - kStampLeadUs;
+      const int64_t deadline_us = next_copy_us - kGapEndMarginUs;
       for (;;)
       {
         this->drainHandoffQueue_();
         int64_t       at_us = 0;
-        const uint8_t slot  = this->sched_.pop_in_gap(esp_timer_get_time(), kStampLeadUs, deadline_us, at_us);
+        const uint8_t slot  = this->sched_.pop_in_gap(esp_timer_get_time(), kGapPrepareUs, deadline_us, at_us);
         if (slot != txqueue::kInvalidSlot)
         {
           this->sendGapCopy_(this->pool_.at(slot), at_us);
+          this->after_gap_copy_us_ = next_copy_us;
           continue;
         }
-        const int64_t left_us = deadline_us - esp_timer_get_time() - kStampLeadUs;
+        const int64_t left_us = deadline_us - esp_timer_get_time() - kGapPrepareUs;
         tx_buffer_t  *peeked  = nullptr;
         if (left_us < 1000)
           return;
@@ -702,7 +703,9 @@ namespace esphome
         bool       late = false;
         BurstCopy  spec;
         spec.encrypted    = frame.encrypted();
-        spec.fire_stamp   = b->tx_fire_stamp != 0;
+        // Unstamped: no node takes timing from it, the STAMP would cost 6 bytes of the gap,
+        // and a stamped copy cannot leave before kStampLeadUs from now.
+        spec.fire_stamp   = false;
         spec.on_mark      = this->burstClaimsMark_(b->tx_on_mark != 0, at_us, &late);
         spec.sealer       = b->tx_sealer;
         spec.seal_binding = &b->tx_seal_binding;
@@ -1287,6 +1290,7 @@ namespace esphome
       spec.sealer       = sealer;
       spec.seal_binding = &seal_binding;
       this->stamped_acc_ = StampedBurst{};
+      this->after_gap_copy_us_ = 0;
       for (int cnt = 0; cnt < burstCopies; cnt++)
       {
         // A newer command for this key arrived while the burst was on the air (the hub no
@@ -1330,8 +1334,11 @@ namespace esphome
         // loop returns to RX immediately.
         if (cnt + 1 < burstCopies)
         {
+          // An unplaced stamped copy leaves kStampLeadUs after its wake.
+          const bool    lead = not_before_us <= 0 && canStamp && spec.fire_stamp && this->grid_.started();
           const int64_t next_copy_us = (not_before_us > 0 ? base_us : wake_us) +
-                                       (int64_t) (cnt + 1) * (int64_t) stride_eff_ms * 1000;
+                                       (int64_t) (cnt + 1) * (int64_t) stride_eff_ms * 1000 +
+                                       (lead ? kStampLeadUs : 0);
           this->rxGap_(not_before_us <= 0, &xLastWakeTime, xFrequency, next_copy_us);
         }
       }
@@ -1410,7 +1417,17 @@ namespace esphome
       // fleet-wide airtime is budgeted on.
       if (!(this->grid_.started() && fire_stamp))
         return false;
-      const int64_t reachable = esp_timer_get_time() + kStampLeadUs;
+      // After a gap copy the burst is released late: the next copy keeps its
+      // instant (an unplaced one, the instant it would have had) on a shorter lead.
+      int64_t lead_us = kStampLeadUs;
+      if (this->after_gap_copy_us_ != 0)
+      {
+        lead_us = kAfterGapStampLeadUs;
+        if (*fire_at_us == 0)
+          *fire_at_us = this->after_gap_copy_us_;
+        this->after_gap_copy_us_ = 0;
+      }
+      const int64_t reachable = esp_timer_get_time() + lead_us;
       if (*fire_at_us < reachable)
         *fire_at_us = reachable;
       uint32_t round = 0, offset = 0;

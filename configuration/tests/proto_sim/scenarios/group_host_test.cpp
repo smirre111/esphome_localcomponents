@@ -7,6 +7,7 @@
 #include "esphome/components/lora_client/lora_client.h"
 #include "esphome/components/lora_tracker/lora_tracker.h"
 #include "esphome/components/lora_client/GroupHubHost.h"
+#include "esphome/components/lora_client/TxQueue.h"
 #include "esphome/components/lora_client/CmdIdSource.h"
 #include "esphome/components/homeassistant/time/homeassistant_time.h"
 
@@ -41,6 +42,9 @@ struct Probe : LORAClient {
     using esphome::lora_tracker::LORAListener::registered_;
     using esphome::lora_tracker::LORAListener::node_fw_version_;
     using esphome::lora_tracker::LORAListener::ctl_cmd_;
+    using esphome::lora_tracker::LORAListener::mbs_ask_mode_;
+    using esphome::lora_tracker::LORAListener::ctl;
+    using esphome::lora_tracker::LORAListener::handle_command_ack_;
     using esphome::lora_tracker::LORAListener::ctl_queue_;
     using esphome::lora_tracker::LORAListener::last_sleep_epoch_;
     using esphome::lora_tracker::LORAListener::node_mode_;
@@ -601,4 +605,50 @@ TEST(GroupHost, ARoomStopsPlacedCopiesAreMarkedUrgentOnTheRealListenerAndAMoveIs
             EXPECT_TRUE(r.tracker.sent_policy[i].urgent) << "frame " << i;
         }
     EXPECT_GE(single, 2u) << "the immediate copy and the train's";
+}
+
+// A command of the node's own between a room command and its fallback (review
+// 2026-12-31 F2): the fallback keeps the room's cmd_id on the wire, but the
+// transmit queue drops a generation older than one it has seen.
+namespace {
+bool wouldBeSent(const Rig &r, uint32_t key, uint32_t gen) {
+    txqueue::SupersedeTable t;
+    for (const auto &p : r.tracker.sent_policy)
+        t.note(p.supersede_key, p.supersede_gen);
+    return t.isCurrent(key, gen);
+}
+}  // namespace
+
+TEST(RoomFallback, IsNotDroppedAsStaleAfterACommandOfTheNodesOwn) {
+    Rig r;
+    proto_sim_timer_advance_us(5'000'000);
+    const auto res = r.send(kOpen);
+    ASSERT_EQ(res.status, GroupCoordinator::Status::Sent);
+    groupAck(r.a, res);              // node 18 missed the group frame
+    r.b.sendDebugSysop(CLIENT_OPERATION__CMD_DEBUG_IDLE_CURRENT_ON);
+    const uint32_t sys_fcnt = r.b.ctl().last_fcnt;
+    proto_sim_timer_advance_us(fallbackDue(res) - esp_timer_get_time());
+    GroupHubHost::hub().tick();
+    ASSERT_EQ(r.b.ctl_queue_.size(), 1u) << "the fallback waits behind the sysop";
+    r.b.handle_command_ack_(sys_fcnt, ACK_STATUS__ACK_OK);
+    ASSERT_EQ(r.b.ctl_cmd_.generation, res.cmd_id) << "the room's cmd_id on the wire";
+    EXPECT_TRUE(wouldBeSent(r, 18, r.tracker.sent_policy.back().supersede_gen))
+        << "every copy of the fallback is dropped as stale by the real TxScheduler";
+}
+
+TEST(RoomFallback, TheModeProbeWaitsWhileARoomCommandIsPendingForTheNode) {
+    Rig r;
+    proto_sim_timer_advance_us(5'000'000);
+    const auto res = r.send(kOpen);
+    groupAck(r.a, res);
+    r.b.mbs_ask_mode_();
+    EXPECT_FALSE(r.b.awaitingAck()) << "its fallback would have to wait behind the probe";
+    r.a.mbs_ask_mode_();
+    EXPECT_TRUE(r.a.awaitingAck()) << "node 17 answered: nothing pends for it";
+    proto_sim_timer_advance_us(fallbackDue(res) - esp_timer_get_time());
+    GroupHubHost::hub().tick();
+    EXPECT_EQ(r.b.ctl_cmd_.generation, res.cmd_id) << "the fallback went at once";
+    r.b.handle_command_ack_(r.b.ctl().last_fcnt, ACK_STATUS__ACK_OK);
+    r.b.mbs_ask_mode_();
+    EXPECT_EQ(r.b.ctl_cmd_.sysop, CLIENT_OPERATION__CMD_STATUS) << "the fallback is out: nothing pends";
 }

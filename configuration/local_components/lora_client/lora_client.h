@@ -149,6 +149,10 @@ namespace esphome
       // dropped as stale by frames queued before it. Starts at 1 because 0 is
       // the table's "takes no part in this" value.
       uint32_t generation{1};
+      // The generation the transmit queue orders by: its own, newer than every
+      // earlier command's. `generation` is the cmd_id on the wire, which a room
+      // command's unicast fallback takes over from the (older) room command.
+      uint32_t tx_gen{1};
       // Stored operation, replayed on each retransmission with a fresh fcnt.
       uint32_t covop_case{0};
       int32_t  operation{0};

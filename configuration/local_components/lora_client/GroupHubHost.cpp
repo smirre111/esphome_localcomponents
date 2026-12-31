@@ -172,6 +172,11 @@ namespace esphome
       return out;
     }
 
+    bool GroupHubHost::has_pending(uint8_t addr) const
+    {
+      return this->impl_->coordinator.hasPending(addr);
+    }
+
     bool GroupHubHost::note_ack(uint8_t addr, uint32_t key_id, uint32_t fcnt, bool ok)
     {
       const bool ours = this->impl_->coordinator.onAck(addr, key_id, fcnt, ok);

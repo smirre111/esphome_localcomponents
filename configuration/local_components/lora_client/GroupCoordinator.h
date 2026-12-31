@@ -206,6 +206,16 @@ namespace esphome
         bool     queued{false};   // the fallback was queued (else skipped)
       };
 
+      // A member that has not answered and whose fallback has not gone out yet.
+      bool hasPending(uint8_t addr) const
+      {
+        for (const Pending &p : pending_)
+          for (const PendingMember &m : p.members)
+            if (!p.fallback_done && m.addr == addr && m.expected && !m.acked && !m.refused)
+              return true;
+        return false;
+      }
+
       // An ack from `addr` for (key_id, fcnt). True when it belongs to a pending room
       // command (whether or not it changed anything); false for any other ack.
       bool onAck(uint8_t addr, uint32_t key_id, uint32_t fcnt, bool ok);

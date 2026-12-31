@@ -13255,3 +13255,21 @@ TEST(ModeBProbeAsk, NothingIsAskedWhileACommandIsAlreadyInFlight) {
     r.succeed();
     EXPECT_FALSE(r.op().ctl().awaiting_ack) << "that command's ack will say it";
 }
+
+// The answer to the question is in the log: without it a probe that found the
+// node not timed reads the same as one that found it timed.
+TEST(ModeBProbeAsk, TheAnswerIsLogged) {
+    ensure_psa_ready();
+    ProbeRig r;
+    r.warmedUpOnReportAlone();
+    testing::internal::CaptureStderr();
+    r.succeed();
+    const std::string asked = testing::internal::GetCapturedStderr();
+    EXPECT_NE(asked.find("node phase report: present 0, timed 0; ModeTest report 1"), std::string::npos) << asked;
+    ASSERT_TRUE(r.probing());
+    r.rol.notePhaseReportForTest(2, 100, 200, 12, 0, false);
+    testing::internal::CaptureStderr();
+    deliverAck(r.rol, r.op().ctl().last_fcnt);
+    const std::string got = testing::internal::GetCapturedStderr();
+    EXPECT_NE(got.find("the node says: report present 1, timed 0, demotion reason 0"), std::string::npos) << got;
+}

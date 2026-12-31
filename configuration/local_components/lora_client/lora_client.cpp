@@ -2188,7 +2188,9 @@ ESP_LOGI(TAG, "[%s] Beacon: reason=%s reset=%s clock=INVALID fw=%u resume=%d —
     // in flight: that command's ack says the same.
     void LORAListener::mbs_ask_mode_()
     {
-      if (this->delivery_busy_() || this->ctl_queue_.size() != 0)
+      // Not while a room command may still need the channel for this node's fallback.
+      if (this->delivery_busy_() || this->ctl_queue_.size() != 0 ||
+          GroupHubHost::hub().has_pending(this->short_address_))
         return;
       ESP_LOGI(TAG, "[%s] Mode B: the node has not said so itself — asking (status request)",
                this->get_name().c_str());
@@ -2243,8 +2245,8 @@ ESP_LOGI(TAG, "[%s] Beacon: reason=%s reset=%s clock=INVALID fw=%u resume=%d —
           ESP_LOGW(TAG, "[%s] Mode B verification abandoned (%s)", who, mbs_gate_name(gate));
           break;
         case modebsup::Event::Succeeded:
-          ESP_LOGW(TAG, "[%s] Mode B RE-ESTABLISHED (node phase report %d, ModeTest report %d)",
-                   who, (int) (this->link_.have_phase_report() && this->link_.belief().node_timed_rx),
+          ESP_LOGW(TAG, "[%s] Mode B RE-ESTABLISHED (node phase report: present %d, timed %d; ModeTest report %d)",
+                   who, (int) this->link_.have_phase_report(), (int) this->link_.belief().node_timed_rx,
                    (int) this->mbs_report_fresh_());
           if (!(this->link_.have_phase_report() && this->link_.belief().node_timed_rx))
             this->mbs_ask_mode_();

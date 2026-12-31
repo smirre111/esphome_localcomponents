@@ -372,6 +372,12 @@ namespace esphome
       // radio mutex and the SPI prepare all fit in front of it; firePacket then
       // busy-waits to exactly this instant. Well under kMaxFireBusyWaitUs.
       static constexpr int64_t kStampLeadUs = 10000;
+      // A copy inside a burst's gap: the SPI prepare before it starts, the time
+      // left after it for the next burst copy to be prepared, and the stamp
+      // lead of that copy (it must fit inside the margin).
+      static constexpr int64_t kGapPrepareUs        = 3000;
+      static constexpr int64_t kGapEndMarginUs      = 5000;
+      static constexpr int64_t kAfterGapStampLeadUs = 3000;
       // A copy that left more than this after its stamped instant is counted.
       static constexpr int64_t kStampToleranceUs = 1000;
 
@@ -645,6 +651,7 @@ namespace esphome
       bool               last_tx_timed_{false};
       int32_t            last_tx_radio_us_{0};
       StampedBurst       stamped_acc_{};
+      int64_t after_gap_copy_us_{0};   // send task only: the next burst copy follows a gap copy
       StampedBurst       stamped_rep_{};
       std::atomic<bool>  stamped_report_due_{false};
       void noteStampedCopy_(const mac0::WireBurstFrame &frame, int64_t stamp_at_us);
