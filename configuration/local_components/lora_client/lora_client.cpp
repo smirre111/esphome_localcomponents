@@ -2182,6 +2182,22 @@ ESP_LOGI(TAG, "[%s] Beacon: reason=%s reset=%s clock=INVALID fw=%u resume=%d —
       this->mbs_log_tally_(now_s);
     }
 
+    // The warm-up passed on the test report alone: the node's own word about its
+    // mode is missing (it announces a change once, unconfirmed). A STATUS sysop is
+    // acknowledged, and the ack carries the PhaseReport. Not while anything else is
+    // in flight: that command's ack says the same.
+    void LORAListener::mbs_ask_mode_()
+    {
+      if (this->delivery_busy_() || this->ctl_queue_.size() != 0)
+        return;
+      ESP_LOGI(TAG, "[%s] Mode B: the node has not said so itself — asking (status request)",
+               this->get_name().c_str());
+      deliverypolicy::ControlCmd c{};
+      c.sysop = CLIENT_OPERATION__CMD_STATUS;
+      c.quiet = true;
+      this->ctl_submit_(c);
+    }
+
     // Repeated on purpose: a line lost on its way to a log reader is then still
     // visible as a count.
     void LORAListener::mbs_log_tally_(uint32_t now_s)
@@ -2230,6 +2246,8 @@ ESP_LOGI(TAG, "[%s] Beacon: reason=%s reset=%s clock=INVALID fw=%u resume=%d —
           ESP_LOGW(TAG, "[%s] Mode B RE-ESTABLISHED (node phase report %d, ModeTest report %d)",
                    who, (int) (this->link_.have_phase_report() && this->link_.belief().node_timed_rx),
                    (int) this->mbs_report_fresh_());
+          if (!(this->link_.have_phase_report() && this->link_.belief().node_timed_rx))
+            this->mbs_ask_mode_();
           break;
         case modebsup::Event::Failed:
           ESP_LOGW(TAG, "[%s] Mode B warm-up FAILED (consecutive failures %u) — retry in %u s",

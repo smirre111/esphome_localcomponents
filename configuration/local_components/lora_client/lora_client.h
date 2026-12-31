@@ -157,6 +157,7 @@ namespace esphome
       // A room command's unicast fallback (see deliverypolicy::ControlCmd).
       uint32_t floor_fcnt{0};
       bool     keep_session{false};
+      bool     quiet{false};   // deliverypolicy::ControlCmd::quiet
       // Security review finding 1: a cover op / sysop issued while
       // relogin_pending is true would otherwise pack plaintext (session not
       // confirmed yet) and get stored — then every retry is rejected by the
@@ -1098,6 +1099,7 @@ namespace esphome
       modebsup::Inputs mbs_inputs_() const;
       void mbs_apply_(modebsup::Event ev, modebsup::Gate gate);
       void mbs_log_tally_(uint32_t now_s);
+      void mbs_ask_mode_();
       void mbs_start_warmup_();
       void mbs_abort_warmup_(bool send_stop);
       void mbs_send_stop_frame_();

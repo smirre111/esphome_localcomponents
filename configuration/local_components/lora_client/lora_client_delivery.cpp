@@ -160,7 +160,8 @@ namespace esphome
       this->dlv_.reset_short_wait(CH_CONTROL);
       // A superseded command's ack must not complete this one.
       this->dlv_.forget_ack_ids(CH_CONTROL);
-      this->set_command_failed_(false);
+      if (!this->ctl_cmd_.quiet)
+        this->set_command_failed_(false);
       this->deliver_(CH_CONTROL, this->ctl_request_());
     }
 
@@ -169,7 +170,8 @@ namespace esphome
       if (this->parent_ != nullptr)
         this->parent_->releaseListen(this->short_address_);   // the ack is in
       this->dlv_.clear_awaiting(CH_CONTROL);
-      this->set_command_failed_(false);
+      if (!this->ctl_cmd_.quiet)
+        this->set_command_failed_(false);
       ESP_LOGI(TAG, "[%s] Tracked op acknowledged (ack_msg_id=%u)", this->get_name().c_str(),
                (unsigned) ack_fcnt);
       if (this->ctl().mark_us != 0)
@@ -190,7 +192,8 @@ namespace esphome
       if (this->op_is_sleep_())
         this->release_sleep_gate_();   // a refused or abandoned SLEEP is settled
       this->dlv_.forget_ack_ids(CH_CONTROL);
-      this->set_command_failed_(true);
+      if (!this->ctl_cmd_.quiet)
+        this->set_command_failed_(true);
     }
 
     // Every retry was spent without an ack. (The policy decides whether the
@@ -205,6 +208,11 @@ namespace esphome
       if (this->op_is_sleep_())
       {
         this->on_sleep_unconfirmed_();
+        return;
+      }
+      if (this->ctl_cmd_.quiet)
+      {
+        ESP_LOGW(TAG, "[%s] Mode probe not acknowledged", this->get_name().c_str());
         return;
       }
       ESP_LOGE(TAG, "[%s] Tracked op not acknowledged after %u retries — marking failed",
@@ -240,8 +248,10 @@ namespace esphome
     {
       if (this->refuse_while_asleep_(c))
         return false;
-      this->mbs_yield_to_op_();
-      if (deliverypolicy::admitControl(this->ctl_busy_(), this->ctl_cmd_.kind == TrackedOpKind::COVER,
+      if (!c.quiet)
+        this->mbs_yield_to_op_();
+      // A quiet question in flight never makes a command wait: it is replaced.
+      if (!this->ctl_cmd_.quiet && deliverypolicy::admitControl(this->ctl_busy_(), this->ctl_cmd_.kind == TrackedOpKind::COVER,
                                        c.is_cover) == deliverypolicy::ControlAdmit::Queue)
       {
         this->ctl_enqueue_(c);
@@ -273,7 +283,8 @@ namespace esphome
       // only grows, which is all the supersede table needs.
       this->ctl_cmd_.generation = c.forced_cmd_id != 0 ? c.forced_cmd_id : next_cmd_id();
       this->ctl_cmd_.floor_fcnt   = c.is_cover ? c.floor_fcnt : 0;
-      this->ctl_cmd_.keep_session = c.is_cover && c.keep_session;
+      this->ctl_cmd_.keep_session = (c.is_cover && c.keep_session) || c.quiet;
+      this->ctl_cmd_.quiet        = c.quiet;
 
       // Security review finding 1: see deferred_until_login's comment. The
       // command's parameters are already stored in the slot, so

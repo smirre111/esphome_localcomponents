@@ -13143,3 +13143,115 @@ TEST(ModeBListener, TheWarmupTallyIsRepeatedSoALostLineCanBeSeen) {
     ASSERT_NE(first, std::string::npos) << log;
     EXPECT_NE(log.find(line, first + 1), std::string::npos) << "repeated, not once";
 }
+
+// A warm-up judged good on the test report alone leaves the hub not knowing the
+// node's mode (the node announces a change once, unconfirmed). The hub asks: a
+// STATUS sysop, whose ack carries the PhaseReport.
+namespace {
+struct ProbeRig : ModeBRig {
+    TrackedOpProbe &op() { return static_cast<TrackedOpProbe &>(rol); }
+    bool probing() { return op().ctl().awaiting_ack && rol.ctl_cmd().sysop == CLIENT_OPERATION__CMD_STATUS; }
+    // Warm up, let it end, show a Mode B test report, tick once.
+    void warmedUpOnReportAlone() {
+        session();
+        rol.enable_timed_mode(true);
+        ackGrid();
+        ASSERT_GE(untilWarmup(modebsup::kGridSettleS + modebsup::kJitterMaxS + 10), 0);
+        secs(modebsup::kWarmupS + 6);
+        ASSERT_EQ(rol.modeBSupervisor().phase(), modebsup::Phase::Verifying);
+        auto &sum = P(rol).mode_test_.summary_for_test();
+        sum.valid = true; sum.mode = 2; sum.elapsed_s = 60; sum.windows_armed = 38; sum.windows_hit = 38;
+    }
+    void succeed() {
+        for (int i = 0; i < 6 && rol.modeBSupervisor().phase() != modebsup::Phase::Idle; ++i) secs(1);
+        ASSERT_EQ(rol.modeBSupervisor().phase(), modebsup::Phase::Idle);
+    }
+};
+}  // namespace
+
+TEST(ModeBProbeAsk, SuccessOnTheReportAloneAsksTheNode) {
+    ensure_psa_ready();
+    ProbeRig r;
+    r.warmedUpOnReportAlone();
+    const size_t frames = r.radio.hub_to_node_frames().size();
+    r.succeed();
+    EXPECT_TRUE(r.probing());
+    EXPECT_GT(r.radio.hub_to_node_frames().size(), frames);
+    // The node's answer (the ack carries its PhaseReport) ends the warm-ups.
+    deliverAck(r.rol, r.op().ctl().last_fcnt);
+    r.rol.notePhaseReportForTest(2, 100, 200, 12, 0, true);
+    r.secs(1200);
+    EXPECT_EQ(r.rol.mbs_warmups_started_, 1u);
+}
+
+TEST(ModeBProbeAsk, NoQuestionWhenTheNodeHasAlreadySaidSo) {
+    ensure_psa_ready();
+    ProbeRig r;
+    r.warmedUpOnReportAlone();
+    r.rol.notePhaseReportForTest(2, 100, 200, 12, 0, true);
+    r.succeed();
+    EXPECT_FALSE(r.op().ctl().awaiting_ack);
+}
+
+TEST(ModeBProbeAsk, AnUnansweredQuestionIsNoFailureAndCostsNoSession) {
+    ensure_psa_ready();
+    ProbeRig r;
+    r.warmedUpOnReportAlone();
+    r.succeed();
+    ASSERT_TRUE(r.probing());
+    r.secs(120);
+    EXPECT_FALSE(r.op().ctl().awaiting_ack) << "the ladder is spent";
+    EXPECT_FALSE(r.rol.commandFailed());
+    r.secs(modebsup::kRearmHoldS);
+    EXPECT_GE(r.rol.mbs_warmups_started_, 2u) << "session kept: it warms up again";
+}
+
+TEST(ModeBProbeAsk, ACoverOpGoesOutAtOnceInsteadOfWaitingBehindTheQuestion) {
+    ensure_psa_ready();
+    ProbeRig r;
+    r.warmedUpOnReportAlone();
+    r.succeed();
+    ASSERT_TRUE(r.probing());
+    const size_t frames = r.radio.hub_to_node_frames().size();
+    r.rol.send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, COV_OPERATION__CMD_STOP, 0.0f);
+    EXPECT_EQ(r.rol.ctl_cmd().kind, decltype(r.rol.ctl_cmd().kind)::COVER);
+    EXPECT_GT(r.radio.hub_to_node_frames().size(), frames);
+    deliverAck(r.rol, r.op().ctl().last_fcnt);
+    EXPECT_FALSE(r.op().ctl().awaiting_ack) << "and nothing of the question is left behind";
+    // A later unanswered cover op is still a failure: the quietness did not stick.
+    r.rol.send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, COV_OPERATION__CMD_OPEN, 0.0f);
+    r.secs(120);
+    EXPECT_TRUE(r.rol.commandFailed());
+}
+
+TEST(ModeBProbeAsk, TheQuestionDoesNotHideAnEarlierFailure) {
+    ensure_psa_ready();
+    ProbeRig r;
+    r.warmedUpOnReportAlone();
+    P(r.rol).command_failed_ = true;
+    r.succeed();
+    ASSERT_TRUE(r.probing());
+    EXPECT_TRUE(r.rol.commandFailed()) << "sending it cleared the flag";
+    deliverAck(r.rol, r.op().ctl().last_fcnt);
+    EXPECT_TRUE(r.rol.commandFailed()) << "its ack cleared the flag";
+}
+
+TEST(ModeBProbeAsk, TheQuestionDoesNotHoldOffTheOtherNodesWarmups) {
+    ensure_psa_ready();
+    ProbeRig r;
+    r.warmedUpOnReportAlone();
+    r.succeed();
+    ASSERT_TRUE(r.probing());
+    auto &arb = ModeBProbe::mbs_arbiter_();
+    ASSERT_TRUE(arb.request(99));
+    EXPECT_TRUE(arb.granted(99, P(r.rol).mbs_now_s_()));
+}
+
+TEST(ModeBProbeAsk, NothingIsAskedWhileACommandIsAlreadyInFlight) {
+    ensure_psa_ready();
+    ProbeRig r;
+    r.warmedUpOnReportAlone();
+    r.op().dlv_slot_for_test(esphome::lora_tracker::CH_CONFIG).awaiting_ack = true;
+    r.succeed();
+    EXPECT_FALSE(r.op().ctl().awaiting_ack) << "that command's ack will say it";
+}

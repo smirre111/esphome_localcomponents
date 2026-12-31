@@ -334,6 +334,10 @@ struct ControlCmd
     uint32_t forced_cmd_id;
     uint32_t floor_fcnt;
     bool     keep_session;
+    // The hub's own question (ModeBSupervisor's status probe), not anybody's command:
+    // it gives way to any real one, never raises or clears the failure flag, keeps
+    // the session and holds no warm-up off.
+    bool     quiet;
 };
 
 enum class ControlAdmit : uint8_t
