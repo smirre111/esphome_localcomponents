@@ -2173,13 +2173,40 @@ ESP_LOGI(TAG, "[%s] Beacon: reason=%s reset=%s clock=INVALID fw=%u resume=%d —
 
     void LORAListener::mbs_tick_()
     {
-      const modebsup::Event ev = this->mbs_.tick(this->mbs_inputs_(), this->mbs_now_s_(),
-                                                 esp_random(), mbs_arbiter_(), this->mbs_id_());
+      const modebsup::Inputs in = this->mbs_inputs_();
+      const uint32_t now_s = this->mbs_now_s_();
+      const modebsup::Event ev =
+          this->mbs_.tick(in, now_s, esp_random(), mbs_arbiter_(), this->mbs_id_());
       if (ev != modebsup::Event::None)
-        this->mbs_apply_(ev);
+        this->mbs_apply_(ev, modebsup::commonGate(in));
+      this->mbs_log_tally_(now_s);
     }
 
-    void LORAListener::mbs_apply_(modebsup::Event ev)
+    // Repeated on purpose: a line lost on its way to a log reader is then still
+    // visible as a count.
+    void LORAListener::mbs_log_tally_(uint32_t now_s)
+    {
+      const modebsup::Tally &t = this->mbs_.tally();
+      if (t.started == 0 || !modebsup::reached(now_s, this->mbs_tally_next_s_))
+        return;
+      this->mbs_tally_next_s_ = now_s + modebsup::kTallyLogS;
+      ESP_LOGI(TAG, "[%s] Mode B warm-ups since boot: %u started, %u succeeded, %u failed, %u abandoned",
+               this->get_name().c_str(), (unsigned) t.started, (unsigned) t.succeeded,
+               (unsigned) t.failed, (unsigned) t.abandoned);
+    }
+
+    static const char *mbs_gate_name(modebsup::Gate g)
+    {
+      switch (g)
+      {
+        case modebsup::Gate::NotSupervised: return "not supervised";
+        case modebsup::Gate::NoSession:     return "no session";
+        case modebsup::Gate::Asleep:        return "node asleep";
+        default:                            return "token lost";
+      }
+    }
+
+    void LORAListener::mbs_apply_(modebsup::Event ev, modebsup::Gate gate)
     {
       const char *who = this->get_name().c_str();
       switch (ev)
@@ -2193,8 +2220,11 @@ ESP_LOGI(TAG, "[%s] Beacon: reason=%s reset=%s clock=INVALID fw=%u resume=%d —
           this->mbs_abort_warmup_(true);
           break;
         case modebsup::Event::DropOut:
-          ESP_LOGW(TAG, "[%s] Mode B warm-up abandoned (node asleep, session lost or token lost)", who);
+          ESP_LOGW(TAG, "[%s] Mode B warm-up abandoned (%s)", who, mbs_gate_name(gate));
           this->mbs_abort_warmup_(false);
+          break;
+        case modebsup::Event::VerifyDropped:
+          ESP_LOGW(TAG, "[%s] Mode B verification abandoned (%s)", who, mbs_gate_name(gate));
           break;
         case modebsup::Event::Succeeded:
           ESP_LOGW(TAG, "[%s] Mode B RE-ESTABLISHED (node phase report %d, ModeTest report %d)",
@@ -2270,7 +2300,11 @@ ESP_LOGI(TAG, "[%s] Beacon: reason=%s reset=%s clock=INVALID fw=%u resume=%d —
     // and any warm-up in progress describe a situation that no longer exists.
     void LORAListener::mbs_restart_()
     {
-      this->mbs_.restart(mbs_arbiter_(), this->mbs_id_());
+      const modebsup::Phase was = this->mbs_.restart(mbs_arbiter_(), this->mbs_id_());
+      if (was == modebsup::Phase::Warming)
+        ESP_LOGW(TAG, "[%s] Mode B warm-up abandoned (restart)", this->get_name().c_str());
+      else if (was == modebsup::Phase::Verifying)
+        ESP_LOGW(TAG, "[%s] Mode B verification abandoned (restart)", this->get_name().c_str());
       this->mbs_abort_warmup_(false);
     }
 

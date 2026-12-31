@@ -13090,3 +13090,56 @@ TEST(StopNow, ANodeOffTheGridGetsItsBurstOnly) {
     h.rol.send_cover_operation(LORA_COVER_OPERATION__COVOP_OPERATION, COV_OPERATION__CMD_STOP, 0.0f);
     EXPECT_EQ(h.tracker.sent_copies.size(), 1u) << "a burst already starts at once";
 }
+
+// NOTHING THE SUPERVISOR DECIDES MAY BE SILENT (2026-12-31: a success line that
+// never reached the log could not be told apart from a silent give-up).
+TEST(ModeBListener, AVerificationGivenUpSaysSoAndNamesTheGate) {
+    ensure_psa_ready();
+    ModeBRig r;
+    r.session();
+    r.rol.enable_timed_mode(true);
+    r.ackGrid();
+    ASSERT_GE(r.untilWarmup(modebsup::kGridSettleS + modebsup::kJitterMaxS + 10), 0);
+    r.secs(modebsup::kWarmupS + 6);
+    ASSERT_EQ(r.rol.modeBSupervisor().phase(), modebsup::Phase::Verifying);
+    testing::internal::CaptureStderr();
+    r.rol.set_grid_aligned(false);
+    r.secs(2 * modebsup::kTickS);
+    const std::string log = testing::internal::GetCapturedStderr();
+    EXPECT_NE(log.find("Mode B verification abandoned (not supervised)"), std::string::npos) << log;
+}
+
+TEST(ModeBListener, ARestartThatDropsAVerificationSaysSo) {
+    ensure_psa_ready();
+    ModeBRig r;
+    r.session();
+    r.rol.enable_timed_mode(true);
+    r.ackGrid();
+    ASSERT_GE(r.untilWarmup(modebsup::kGridSettleS + modebsup::kJitterMaxS + 10), 0);
+    r.secs(modebsup::kWarmupS + 6);
+    ASSERT_EQ(r.rol.modeBSupervisor().phase(), modebsup::Phase::Verifying);
+    testing::internal::CaptureStderr();
+    r.rol.enable_timed_mode(false);
+    const std::string log = testing::internal::GetCapturedStderr();
+    EXPECT_NE(log.find("Mode B verification abandoned (restart)"), std::string::npos) << log;
+}
+
+TEST(ModeBListener, TheWarmupTallyIsRepeatedSoALostLineCanBeSeen) {
+    ensure_psa_ready();
+    ModeBRig r;
+    r.session();
+    r.rol.enable_timed_mode(true);
+    r.ackGrid();
+    testing::internal::CaptureStderr();
+    ASSERT_GE(r.untilWarmup(modebsup::kGridSettleS + modebsup::kJitterMaxS + 10), 0);
+    r.secs(modebsup::kWarmupS + 6);
+    r.rol.notePhaseReportForTest(2, 100, 200, 12, 0, true);
+    r.secs(2 * modebsup::kTickS);
+    r.secs(2 * modebsup::kTallyLogS);
+    const std::string log = testing::internal::GetCapturedStderr();
+    const std::string line =
+        "Mode B warm-ups since boot: 1 started, 1 succeeded, 0 failed, 0 abandoned";
+    const size_t first = log.find(line);
+    ASSERT_NE(first, std::string::npos) << log;
+    EXPECT_NE(log.find(line, first + 1), std::string::npos) << "repeated, not once";
+}

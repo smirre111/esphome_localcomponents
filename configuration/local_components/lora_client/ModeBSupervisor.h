@@ -359,6 +359,20 @@ constexpr Gate startGate(const Inputs &in)
 
 enum class Phase : uint8_t { Idle = 0, Queued, Warming, Verifying };
 
+// How often the glue repeats the tally, so that one lost log line cannot hide a
+// warm-up's outcome.
+static constexpr uint32_t kTallyLogS = 300;
+
+// Since boot. Every started warm-up ends in exactly one of the three outcomes:
+// started == succeeded + failed + abandoned, plus one while Warming/Verifying.
+struct Tally
+{
+    uint32_t started   = 0;
+    uint32_t succeeded = 0;
+    uint32_t failed    = 0;
+    uint32_t abandoned = 0;
+};
+
 // What the glue must do. Queued/Yield/DropOut/Succeeded/Failed are also the log
 // events; Start and (Yield|DropOut while a warm-up runs) change the radio.
 enum class Event : uint8_t
@@ -369,6 +383,7 @@ enum class Event : uint8_t
     DropOut,     // node left (asleep / session lost / token lost); abort
     Succeeded,   // promoted
     Failed,      // verify window expired without a promotion
+    VerifyDropped,  // node left while the result was awaited; nothing to abort
 };
 
 class Supervisor
@@ -389,14 +404,18 @@ public:
 
     // The node rebooted / re-logged-in / woke, or the switch was turned on:
     // whatever happened before no longer predicts anything. The caller aborts a
-    // running warm-up.
-    void restart(Arbiter &arb, uint32_t id)
+    // running warm-up. Returns the phase it interrupted.
+    Phase restart(Arbiter &arb, uint32_t id)
     {
+        const Phase was = this->phase_;
+        if (was == Phase::Warming || was == Phase::Verifying)
+            ++this->tally_.abandoned;
         arb.cancel(id);
         this->phase_     = Phase::Idle;
         this->failures_  = 0;
         this->not_before_ = 0;
         this->armed_     = false;
+        return was;
     }
 
     // A cover op / sysop was just issued for THIS node. Returns true when a
@@ -406,6 +425,7 @@ public:
     {
         if (this->phase_ != Phase::Warming)
             return false;
+        ++this->tally_.abandoned;
         arb.cancel(id);
         this->phase_      = Phase::Idle;
         this->armed_      = false;
@@ -416,15 +436,21 @@ public:
     Phase    phase() const    { return this->phase_; }
     uint32_t failures() const { return this->failures_; }
     uint32_t notBefore() const { return this->not_before_; }
+    const Tally &tally() const { return this->tally_; }
 private:
     Event dropOut(Arbiter &arb, uint32_t id)
     {
-        const bool was_warming = this->phase_ == Phase::Warming;
+        const bool was_warming   = this->phase_ == Phase::Warming;
+        const bool was_verifying = this->phase_ == Phase::Verifying;
+        if (was_warming || was_verifying)
+            ++this->tally_.abandoned;
         if (this->phase_ != Phase::Idle)
             arb.cancel(id);
         this->phase_ = Phase::Idle;
         this->armed_ = false;
-        return was_warming ? Event::DropOut : Event::None;
+        if (was_warming)
+            return Event::DropOut;
+        return was_verifying ? Event::VerifyDropped : Event::None;
     }
 
     Event idle(const Inputs &in, uint32_t now_s, uint32_t rnd, Arbiter &arb, uint32_t id)
@@ -470,6 +496,7 @@ private:
             return Event::None;
         this->phase_     = Phase::Warming;
         this->started_s_ = now_s;
+        ++this->tally_.started;
         return Event::Start;
     }
 
@@ -479,6 +506,7 @@ private:
         {
             this->phase_ = Phase::Idle;  // lease lost: someone else may start
             this->armed_ = false;
+            ++this->tally_.abandoned;
             return Event::DropOut;
         }
         if (in.warmup_running)
@@ -497,11 +525,13 @@ private:
             this->phase_      = Phase::Idle;
             this->armed_      = false;
             this->not_before_ = now_s + kRearmHoldS;
+            ++this->tally_.succeeded;
             return Event::Succeeded;
         }
         if (!reached(now_s, this->verify_until_))
             return Event::None;
         ++this->failures_;
+        ++this->tally_.failed;
         this->phase_      = Phase::Idle;
         this->armed_      = false;
         this->not_before_ = now_s + backoffS(this->failures_);
@@ -514,6 +544,7 @@ private:
     uint32_t not_before_{0};
     uint32_t started_s_{0};
     uint32_t verify_until_{0};
+    Tally    tally_{};
 };
 
 }  // namespace modebsup

@@ -1085,6 +1085,7 @@ namespace esphome
       bool          mbs_starting_{false};    // set only while the supervisor calls start_mode_test
       ModeTestSummary mbs_summary_before_{};   // the last report held when the warm-up started
       uint32_t      mbs_warmups_started_{0}; // diagnostic: warm-ups begun since boot
+      uint32_t      mbs_tally_next_s_{0};    // when the tally line is next due
       // ONE token hub-wide: shared by every listener.
       static modebsup::Arbiter &mbs_arbiter_();
       static void resetModeBArbiterForTest() { mbs_arbiter_().reset(); }
@@ -1095,7 +1096,8 @@ namespace esphome
       bool mbs_supervised_() const;
       bool mbs_other_test_() const;
       modebsup::Inputs mbs_inputs_() const;
-      void mbs_apply_(modebsup::Event ev);
+      void mbs_apply_(modebsup::Event ev, modebsup::Gate gate);
+      void mbs_log_tally_(uint32_t now_s);
       void mbs_start_warmup_();
       void mbs_abort_warmup_(bool send_stop);
       void mbs_send_stop_frame_();

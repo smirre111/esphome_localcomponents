@@ -739,3 +739,86 @@ TEST(BootAdvancePolicy, ASpentLadderForcesALoginOnlyWhenDeafAndRecentAndNotRepea
     EXPECT_TRUE(reloginAfterSpentLadder(30, false, kForcedReloginGapS));
     EXPECT_EQ(kTxBootMargin, 16u) << "the node's SessionManager::kRxPersistMargin";
 }
+
+// --- Every started warm-up ends in exactly one counted outcome --------------
+namespace {
+struct TallyRig {
+    Supervisor sv;
+    Arbiter    arb;
+    Rng        rng;
+    Inputs     in  = ready();
+    uint32_t   now = 1000;
+    void start() {
+        sv.restart(arb, 1);
+        ASSERT_NE(runUntil(sv, arb, in, 1, now, Event::Start, 200, rng), UINT32_MAX);
+        in.warmup_running = true;
+    }
+    Event tick(uint32_t after = kTickS) { now += after; return sv.tick(in, now, 0, arb, 1); }
+    void verify() {
+        start();
+        in.warmup_running = false;
+        ASSERT_EQ(tick(), Event::None);
+        ASSERT_EQ(sv.phase(), Phase::Verifying);
+    }
+};
+void expectTally(const Supervisor &sv, uint32_t st, uint32_t ok, uint32_t bad, uint32_t gone) {
+    EXPECT_EQ(sv.tally().started, st);
+    EXPECT_EQ(sv.tally().succeeded, ok);
+    EXPECT_EQ(sv.tally().failed, bad);
+    EXPECT_EQ(sv.tally().abandoned, gone);
+}
+}  // namespace
+
+TEST(ModeBTally, SuccessAndFailureAreCounted) {
+    TallyRig r;
+    r.verify();
+    r.in.report_ok = true;
+    ASSERT_EQ(r.tick(), Event::Succeeded);
+    expectTally(r.sv, 1, 1, 0, 0);
+    r.in.report_ok = false;
+    r.verify();
+    ASSERT_EQ(r.tick(kVerifyGraceS), Event::Failed);
+    expectTally(r.sv, 2, 1, 1, 0);
+}
+
+TEST(ModeBTally, ADropOutWhileVerifyingIsReportedAndCounted) {
+    TallyRig r;
+    r.verify();
+    r.in.awake = false;
+    EXPECT_EQ(r.tick(), Event::VerifyDropped);
+    expectTally(r.sv, 1, 0, 0, 1);
+    EXPECT_EQ(r.tick(), Event::None) << "reported once";
+    expectTally(r.sv, 1, 0, 0, 1);
+}
+
+TEST(ModeBTally, EveryWayOfGivingUpAWarmupIsCounted) {
+    TallyRig r;
+    r.start();
+    r.in.session_ok = false;
+    EXPECT_EQ(r.tick(), Event::DropOut);
+    r.in.session_ok = true;
+    r.start();
+    EXPECT_EQ(r.tick(kLeaseS), Event::DropOut);
+    r.start();
+    EXPECT_TRUE(r.sv.yieldToOp(r.arb, 1, r.now));
+    r.start();
+    EXPECT_EQ(r.sv.restart(r.arb, 1), Phase::Warming);
+    r.in.warmup_running = false;
+    r.verify();
+    EXPECT_EQ(r.sv.restart(r.arb, 1), Phase::Verifying);
+    EXPECT_EQ(r.sv.restart(r.arb, 1), Phase::Idle) << "nothing left to give up";
+    expectTally(r.sv, 5, 0, 0, 5);
+}
+
+TEST(ModeBTally, AQueuedNodeThatGivesWayNeverStartedAndIsNotCounted) {
+    TallyRig r;
+    ASSERT_TRUE(r.arb.request(2));
+    ASSERT_TRUE(r.arb.granted(2, r.now));
+    for (int i = 0; i < 40 && r.sv.phase() != Phase::Queued; ++i)
+        r.tick();
+    ASSERT_EQ(r.sv.phase(), Phase::Queued);
+    r.in.awake = false;
+    EXPECT_EQ(r.tick(), Event::None);
+    EXPECT_EQ(r.sv.restart(r.arb, 1), Phase::Idle);
+    expectTally(r.sv, 0, 0, 0, 0);
+}
