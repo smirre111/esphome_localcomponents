@@ -609,6 +609,23 @@ namespace esphome
       uint32_t rep_late_{0}, rep_mark_{0}, rep_stamp_{0}, rep_seal_{0}, rep_supers_{0};
       int64_t  rep_last_us_{0};
       void drainTxAnomalyReport_();
+      // The first frames that left late, by name: they happen at startup, before a
+      // log reader is connected, so the loop logs each one and all of them again
+      // after kLateRepeatUs. Written by the send task, published by the count.
+      struct LateFrame
+      {
+        int64_t queued_us, due_us, late_us;
+        uint8_t dst, port, copies, len;
+      };
+      static constexpr uint8_t kLateKept     = 8;
+      static constexpr int64_t kLateRepeatUs = 90'000'000;   // since boot
+      LateFrame            late_log_[kLateKept]{};
+      std::atomic<uint8_t> late_kept_{0};
+      uint8_t              late_logged_{0};
+      bool                 late_repeated_{false};
+      int64_t              sending_queued_us_{0};   // send task: the frame in hand
+      void noteLate_(const uint8_t *frame, size_t len, int copies, int64_t due_us);
+      void drainLateLog_();
       // The send task's per-copy pack buffer (a frame is at most 255 B; the
       // STAMP extension is inserted per copy).
       uint8_t copy_buf_[loratx::kBufferSize + 16]{};

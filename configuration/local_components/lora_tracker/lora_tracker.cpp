@@ -220,6 +220,7 @@ namespace esphome
       // loop to here.
       this->drainTagLatencyReport_();
       this->drainTxAnomalyReport_();
+      this->drainLateLog_();
       this->drainTxAccuracyReport_();
       this->reportBeaconOnAir();
       this->reportStampedOnAir();
@@ -637,6 +638,7 @@ namespace esphome
       this->last_tx_expects_reply_ = expects_reply;
 
       lora_tx_busy_ = true;
+      this->sending_queued_us_ = rx_buffer->tx_queued_us;
       this->sendPacketBurst(rx_buffer->data, rx_buffer->length,
                             rx_buffer->tx_copies, rx_buffer->tx_stride_ms,
                             fire_at_us, rx_buffer->tx_on_mark != 0,
@@ -707,6 +709,11 @@ namespace esphome
         // and a stamped copy cannot leave before kStampLeadUs from now.
         spec.fire_stamp   = false;
         spec.on_mark      = this->burstClaimsMark_(b->tx_on_mark != 0, at_us, &late);
+        if (late)
+        {
+          this->sending_queued_us_ = b->tx_queued_us;
+          this->noteLate_(b->data, b->length, 1, at_us);
+        }
         spec.sealer       = b->tx_sealer;
         spec.seal_binding = &b->tx_seal_binding;
         frame.setBurst(1, spec.on_mark);
@@ -1174,6 +1181,7 @@ namespace esphome
         rx_buffer->tx_seal_binding  = policy.seal_binding;
         rx_buffer->tx_fire_stamp    = policy.fire_stamp ? 1 : 0;
         rx_buffer->tx_urgent        = policy.urgent ? 1 : 0;
+        rx_buffer->tx_queued_us     = esp_timer_get_time();
 
         // Recorded HERE, at the moment the frame is accepted, not when it
         // reaches the front. A second command queued while the first is still
@@ -1267,6 +1275,8 @@ namespace esphome
       // GridSync moves every mark it will ever arm (measured 2026-09-14, -322 ms).
       bool late = false;
       const bool on_mark_eff = this->burstClaimsMark_(on_mark, not_before_us, &late);
+      if (late)
+        this->noteLate_(data, len, burstCopies, not_before_us);
       // A placed burst released LATE (behind a longer burst, a deferral) keeps its
       // 88 ms geometry from when copy 0 actually leaves: its placed instants
       // (not_before + k * stride) are all in the past, and firing every overdue
@@ -1365,6 +1375,40 @@ namespace esphome
         }
       }
       return on_mark_eff;
+    }
+
+    // Records only; drainLateLog_ logs from the loop (HB8).
+    void LORATracker::noteLate_(const uint8_t *frame, size_t len, int copies, int64_t due_us)
+    {
+      const uint8_t n = this->late_kept_.load(std::memory_order_relaxed);
+      if (n >= kLateKept)
+        return;
+      macwire::WireHdr h;
+      size_t off = 0, body = 0;
+      const bool v1 = macwire::decode(frame, len, &h, &off, &body);
+      this->late_log_[n] = LateFrame{this->sending_queued_us_, due_us, this->tx_last_late_us_,
+                                     v1 ? h.dst : (uint8_t) 0, v1 ? h.port : (uint8_t) 0,
+                                     (uint8_t) copies, (uint8_t) len};
+      this->late_kept_.store(n + 1, std::memory_order_release);
+    }
+
+    void LORATracker::drainLateLog_()
+    {
+      const uint8_t n = this->late_kept_.load(std::memory_order_acquire);
+      uint8_t from = this->late_logged_;
+      if (!this->late_repeated_ && esp_timer_get_time() >= kLateRepeatUs)
+      {
+        this->late_repeated_ = true;
+        from = 0;
+      }
+      for (uint8_t i = from; i < n; ++i)
+      {
+        const LateFrame &f = this->late_log_[i];
+        ESP_LOGW(TAG, "late frame %u: to %u port %u, %u x %u B, due %lld ms, queued %lld ms, %lld us late",
+                 (unsigned) i + 1, (unsigned) f.dst, (unsigned) f.port, (unsigned) f.copies, (unsigned) f.len,
+                 (long long) (f.due_us / 1000), (long long) (f.queued_us / 1000), (long long) f.late_us);
+      }
+      this->late_logged_ = n;
     }
 
     // Copy `cnt`'s instant when copy 0 was placed (0 for an unplaced burst), after

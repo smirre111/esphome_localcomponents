@@ -381,11 +381,13 @@ namespace esphome
                                 : this->demote_sweep_base_us_ + HubSession::kLoginSweepOffsetsUs[k];
       const int64_t fire = this->link_.send_burst_at_phase(
           f.bytes.data(), f.bytes.size(), mac2::FrameSeal{}, phase,
-          esp_timer_get_time() + this->session_tx_drain_us());
+          esp_timer_get_time() + this->session_tx_drain_us(), /*expects_reply=*/false);
       if (fire == 0)
       {
         // It could not be timed (no radio yet): the classic burst, once.
-        this->mac0_send_(f.bytes.data(), f.bytes.size(), TxPolicy{}, mac2::FrameSeal{});
+        TxPolicy p;
+        p.expects_reply = false;
+        this->mac0_send_(f.bytes.data(), f.bytes.size(), p, mac2::FrameSeal{});
         ESP_LOGW(TAG, "[%s] startup: broadcast grid demote sent (%u B, not swept)",
                  this->get_name().c_str(), (unsigned) f.bytes.size());
         return;
@@ -684,13 +686,14 @@ namespace esphome
 
     int64_t NodeLinkTiming::send_burst_at_phase(const uint8_t *buf, size_t len,
                                                 const mac2::FrameSeal &seal, int64_t phase_fire_us,
-                                                int64_t not_before_us)
+                                                int64_t not_before_us, bool expects_reply)
     {
       if (!this->host_.link_has_radio() || buf == nullptr || len == 0)
         return 0;
       const int64_t lead  = esp_timer_get_time() + txqueue::kPrepareLeadUs;
       const int64_t floor = (not_before_us > lead) ? not_before_us : lead;
       TxPolicy p;   // the normal burst, not on any mark
+      p.expects_reply = expects_reply;
       p.earliest_us = (phase_fire_us > 0) ? next_at_phase_(phase_fire_us, floor) : floor;
       return this->host_.link_send(buf, len, p, seal) ? p.earliest_us : 0;
     }

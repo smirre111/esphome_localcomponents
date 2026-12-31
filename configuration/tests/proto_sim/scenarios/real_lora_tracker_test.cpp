@@ -2909,3 +2909,55 @@ TEST(RealTrackerGapAir, ALongFrameStillWaitsForTheBurstToEnd) {
     EXPECT_EQ(r.order(), "bbbbbS");
 }
 
+// Late frames happen at startup, before a log reader is connected: each one is
+// kept, logged, and logged again later.
+namespace {
+struct LateProbe : DeferProbe {
+    using LORATracker::drainLateLog_;
+    std::string drain() {
+        testing::internal::CaptureStderr();
+        drainLateLog_();
+        return testing::internal::GetCapturedStderr();
+    }
+};
+}  // namespace
+
+TEST(RealTrackerLate, ALateFrameIsNamedAndNamedAgainLater) {
+    lorahal::rec().reset();
+    proto_sim_timer_reset();
+    proto_sim_timer_set_now_us(2'000'000);
+    LateProbe t;
+    t.init();
+    t.startGrid();
+    TxPolicy p;
+    p.copies      = 1;
+    p.earliest_us = 3'000'000;
+    auto f = v1Frame(9, 0, 42, macwire::Auth::None, std::vector<uint8_t>(20, 0x11));
+    ASSERT_TRUE(t.send(f.data(), f.size(), p));
+    EXPECT_EQ(t.drain(), "") << "nothing late yet";
+    proto_sim_timer_set_now_us(4'500'000);   // the channel was not free in time
+    ASSERT_TRUE(t.serviceTxQueue(esp_timer_get_time()));
+
+    const std::string first = t.drain();
+    const std::string want = "late frame 1: to 9 port " + std::to_string((int) macwire::kPortApp) +
+                             ", 1 x 32 B, due 3000 ms, queued 2000 ms, 1500000 us late";
+    EXPECT_NE(first.find(want), std::string::npos) << first;
+    EXPECT_EQ(t.drain(), "") << "once";
+    proto_sim_timer_set_now_us(120'000'000);
+    EXPECT_NE(t.drain().find(want), std::string::npos) << "again, for a reader that connected late";
+    EXPECT_EQ(t.drain(), "");
+}
+
+TEST(RealTrackerLate, OnlyTheFirstOnesAreKept) {
+    lorahal::rec().reset();
+    proto_sim_timer_reset();
+    proto_sim_timer_set_now_us(2'000'000);
+    LateProbe t;
+    t.init();
+    auto f = v1Frame(9, 0, 42, macwire::Auth::None, std::vector<uint8_t>(20, 0x11));
+    for (int i = 0; i < 12; ++i)
+        t.sendPacketBurst(f.data(), f.size(), 1, 0, /*not_before_us=*/1'000'000, false);
+    const std::string s = t.drain();
+    EXPECT_NE(s.find("late frame 8:"), std::string::npos) << s;
+    EXPECT_EQ(s.find("late frame 9:"), std::string::npos) << s;
+}

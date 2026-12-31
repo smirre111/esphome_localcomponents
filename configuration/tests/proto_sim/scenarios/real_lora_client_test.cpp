@@ -3498,6 +3498,16 @@ TEST(GridAligned, TheStartupGridDemoteIsBroadcastOnceForTheWholeHub) {
     };
     EXPECT_EQ(demotes(a.tracker) + demotes(b.tracker), 1u)
         << "the broadcast demote must leave once per hub boot, not once per node";
+    for (const RealHubHarness *h : {&a, &b})
+        for (size_t i = 0; i < h->tracker.sent_raw.size(); ++i) {
+            macwire::WireHdr w;
+            size_t off = 0, blen = 0;
+            const auto &raw = h->tracker.sent_raw[i];
+            if (macwire::decode(raw.data(), raw.size(), &w, &off, &blen) &&
+                w.dst == macwire::kBroadcast && w.port == macwire::kPortMac0Mgmt)
+                EXPECT_FALSE(h->tracker.sent_policy.at(i).expects_reply)
+                    << "nobody answers a broadcast: no listen holds the next frame";
+        }
 }
 
 TEST(GridAligned, SlotWrapsAtTheGridDepth) {

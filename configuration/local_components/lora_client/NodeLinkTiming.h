@@ -126,7 +126,8 @@ namespace esphome
       // 0 means "as soon as possible". Returns the fire instant (0: not sent). The
       // LOGIN phase sweep after a hub restart (HubSession::kLoginSweepOffsetsUs).
       int64_t send_burst_at_phase(const uint8_t *buf, size_t len, const mac2::FrameSeal &seal,
-                                  int64_t phase_fire_us, int64_t not_before_us);
+                                  int64_t phase_fire_us, int64_t not_before_us,
+                                  bool expects_reply = true);
       // How old an uplink stamp may be to place a burst from: a REGISTER is
       // re-sent every 60 s, and 75 s of +-20 ppm is +-1.5 ms of a 14 ms guard.
       static constexpr int64_t kUplinkMarkBurstMaxAgeUs = 75000000;

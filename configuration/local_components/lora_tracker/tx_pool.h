@@ -57,6 +57,7 @@ typedef struct
   uint64_t        tx_seal_binding;
   uint8_t         tx_fire_stamp;  // TxPolicy::fire_stamp
   uint8_t         tx_urgent;      // TxPolicy::urgent
+  int64_t         tx_queued_us;   // when send() accepted it (the late-frame log)
 } tx_buffer_t;
 
 // Statistics
