@@ -2,7 +2,40 @@
 
 Written 2026-11-04 at the end of the layering refactor, review-fix and rollout campaign. **Read this first in a new session.** `CLAUDE.md` (git-ignored, local only) is a short pointer to this file; if `CLAUDE.md` is missing, this file plus `docs/rollout-runbook.md` is everything needed. Dated history is archived in `docs/history-2026-10.md`; the review reports with finding ids are in `docs/reviews/`.
 
-**Latest status: section 7b (2026-12-28, group commands). Sections 2, 6 and 7 describe November.**
+**Latest status: section 0 (2027-01-01). Section 7b is the group command and STOP work up to 2026-12-30; sections 2, 6 and 7 describe November.**
+
+## 0. Status at 2027-01-01
+
+Both repos: `main` is pushed and equals the feature branch (fast-forward, 2027-01-01). Hub `711261e` (branch `timing-fixes-tests`), node `c23638b` (branch `timing-fixes`).
+
+| Item | Value |
+|---|---|
+| Hub running | `711261e`, flashed over the air 2026-12-31 (build `C:\hsr57`); equals `main` |
+| Node 2 running | fw 1.2.1 (serial, co-processor arrival time on, build `C:\hsnode_121`) |
+| Node 1 running | fw 1.1.89 |
+| Node `main` | fw 1.2.2, **not flashed on either node**: co-processor arrival time on by default (`BLINDS_ULP_ARRIVAL_STAMP`), bursts wait for earlier placed frames, `TxQueue.h` as on the hub |
+| Host tests | proto_sim 2125/2125, node ctest 35/35 |
+
+**Hub changes since 2026-12-30.**
+- Late timed frames: a mark is only taken if it can still be prepared and sent; an unplaced burst waits for placed frames that fall due while it would be on air; a STOP has priority and does not wait.
+- STOP in a burst gap: the copy goes unstamped between two burst copies and the burst keeps its instants. It fits behind copies up to 71 B (computed from air times; the 3 ms prepare time is an estimate).
+- A room command's unicast fallback is no longer superseded by a later sysop (`tx_gen`).
+- Mode B supervisor: a dropped warm-up or result check is logged with the reason, each node logs its warm-up totals every 5 minutes, and a success resting on the test report alone is followed by a STATUS request whose answer is logged.
+- No 400 ms reply wait after the startup demote broadcast. The first 8 late frames are logged with destination, size, planned and queue time, and again 90 s after boot.
+
+**Not verified on hardware:** the STOP in a gap and the room fallback (no commands sent since), any motor movement with the code since 2026-12-28, and everything in node fw 1.2.2.
+
+**Last recording (`logs/20261231_193831_latelog`, 30 min, no commands).** Both nodes back in Mode B after one warm-up each; beacons within 0.24 ms of their instant on the hub; 2 late frames in the first 2 s after boot (344 ms, and 26 ms behind it; cause of the first not established); login after the restart node 1 10.2 s (2 LoginMsg), node 2 1.9 s; node 2 no reset, 2 `Rejected message ID: 38` lines. Node 2 beacon timing while idle was -226 to +737 us (2026-12-30, fw 1.2.1); not measured during motor moves, node 1 not measured.
+
+**Decided by the owner (2026-12-31).** Mode A's burst stays as it is (no long preamble, no merge of A and B). No STOP that takes over a running burst. The node clock rate is not persisted across restarts. The first reply after a command is not put on a slot. This overrides ranks 1 (preemption), 4 and 7 of `docs/reviews/review-protocol-concept-2026-12-31.md`.
+
+**Open.**
+1. The 2 s STOP goal on hardware with another node's burst on the air (review measurement M3). A STOP still queues behind a sysop in flight (PR1).
+2. From `docs/reviews/review-stop-and-modeb-2026-12-31.md`: a probe already queued is not removed by a room command (F5); gap copies ignore `expects_reply` (F6, no current producer).
+3. Radio regulation, from the concept review (its legal figures are from summaries, verify first): the 500 kHz channel at 433.300 MHz has its lower edge on the band edge; 10 dBm is within the limit only with an antenna gain of at most 2.15 dBi (the antennas are not recorded); the hub has no duty-cycle budget.
+4. Power: the review computes Mode B at about 30 % below Mode A, not the goal of one third of Mode A. Battery current not measured.
+5. Node rollout of fw 1.2.2 (node 1 by OTA, node 2 serial).
+6. Fleet key still the development literal in a public repo (H5).
 
 ## 1. What this is
 
@@ -100,8 +133,8 @@ Design and history: `docs/subnet-groupcast-concept.md`; reviews `docs/reviews/gr
 | Branches | `group-wire` in both repos, merged into `main` (fast-forward) on 2026-12-27 |
 | Running hub | built in `C:\hsr40` and flashed 2026-12-28 (branch `stop-immediate`); PA_BOOST 10 dBm (the antenna is on that pin) |
 | Running nodes | fw 1.1.89 on both (2026-12-28: node 1 OTA, node 2 serial), 10 dBm; channel sense CAD+RSSI (default, RAM-only setting) |
-| Hub since 2026-12-30 | flashed over the air from `timing-fixes-tests` (build `C:\hsr50`, not pushed): the send task runs above the main loop while a timed frame is due or being prepared. 30 min: 277 timed bursts, none late |
-| Node 2 since 2026-12-30 | fw 1.2.1 (serial, `3684ba0` on `timing-fixes`, not pushed), built **with** the co-processor arrival time (`BLINDS_ULP_ARRIVAL_STAMP`, default off; build `C:\hsnode_121`): the clock rate is acquired over three beacons. 30 min, idle: five beacons -226 to +737 us, no crash or reboot (`logs/20261230_125544_acq121`). Not measured: timing during motor moves, current draw of the co-processor |
+| Hub since 2026-12-30 | flashed over the air from `timing-fixes-tests` (build `C:\hsr50`): the send task runs above the main loop while a timed frame is due or being prepared. 30 min: 277 timed bursts, none late |
+| Node 2 since 2026-12-30 | fw 1.2.1 (serial, `3684ba0`), built **with** the co-processor arrival time (`BLINDS_ULP_ARRIVAL_STAMP`, default off at that time; build `C:\hsnode_121`): the clock rate is acquired over three beacons. 30 min, idle: five beacons -226 to +737 us, no crash or reboot (`logs/20261230_125544_acq121`). Not measured: timing during motor moves, current draw of the co-processor |
 | Node 2 before that | fw 1.2.0 with the co-processor option (`c30dd59`, 2026-12-30). Before it 1.1.99 (serial, built from the tree before commit `33ab6a6`: beacon windows stay awake, co-processor options off; kept in `C:\hsnode_199` for flashing back). Before it 1.1.98 (serial, `14d9575`, not pushed: logs node clock against the crystal). Before it 1.1.97 (serial, `68e0483`, not pushed: aimed uplink at priority 8; hub `d7079d5` flashed over the air). Before it 1.1.96 (serial, `7e222fa`, not pushed: tracking loop ignores the offset it left uncorrected, first rate estimate needs 5 minutes of stamped frames; hub logs late transmits). Before it 1.1.95 (serial, `timing-fixes`, not pushed; narrower wake correction and first-beacon-after-time-sync handling, hub logs stamped frames; see `docs/slot-design.md`). Before it 1.1.94 (serial, `00508c2` on `timing-fixes`, not pushed, with `RateFit.h`, `WakeStamp.h`, `TrackLoop.h`, see `docs/slot-design.md` 4.7, before that 1.1.92; 1.1.90 is `a934981` on branch `timing-fixes`, not pushed; 1.1.91/92 add the uncommitted transmit measurement and send budget, and the hub runs the matching build from `C:\hsr41`): APB lock during moves, fixed fire instant for aimed uplinks; see `docs/slot-design.md` 4.4. Node 1 stays on 1.1.89 |
 | Host tests (2026-12-24) | proto_sim 2021/2021, node ctest 34/34 (the suites do not build with the option on; `RxMovePolicy.h` has its own test) |
 
@@ -114,7 +147,7 @@ Design and history: `docs/subnet-groupcast-concept.md`; reviews `docs/reviews/gr
 **Motor-running STOP, fw 1.1.89, 2026-12-28 (single blind and room): all blinds stopped quickly (owner, watching), no message dropped, no node 2 reboot.** One trial plus 8 cycles (4 room STOP, 4 STOP on each single cover). Node 2, hub command to motor halted: room 0.54-0.73 s and one 1.91 s; single 0.88-1.04 s and one 2.09 s (over the 2 s goal, inside the 3 s tolerance). Probable cause of the two slow ones: node 2 was sending a status report when the immediate copy arrived. Node 1 needed one resend on 3 of 4 single-blind STOPs (acks 4-6 s after the command), cause not established. Logs: `logs/20261228_102414_stop189_motor/`.
 
 **Open:**
-1. Branch `stop-immediate` (node fw 1.1.89 and the matching hub) is flashed and tested but NOT pushed or merged. Still open from the reviews: a STOP queues behind a sysop in flight (PR1). Proposed next: a slot design with better than 1 ms accuracy, `docs/slot-design.md`.
+1. The `stop-immediate` work (node fw 1.1.89 and the matching hub) is merged into `main`. Still open from the reviews: a STOP queues behind a sysop in flight (PR1). Proposed next: a slot design with better than 1 ms accuracy, `docs/slot-design.md`.
 2. A second dry-run series to confirm the ack priority fix.
 3. Left open by decision in review: group key rotation (I-8), planned-vs-actual burst start (P4), mixed-room burst alignment (P7), shorter fallback grace (P8), end-of-move uplink stagger (P10).
 4. TimeSync latency compensation (noted 2026-12-17); not confirmed done.
